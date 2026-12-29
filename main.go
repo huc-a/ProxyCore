@@ -5,6 +5,7 @@ import (
 	"embed"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -39,7 +40,12 @@ func main() {
 			a.initError = e != nil
 			if e == nil {
 				a.lib = l
+				a.restorePorts()
 				a.startSubscriptions()
+				a.startHealthChecks(a.subCtx, 5*time.Minute)
+				if err := a.startLocalAPI(dir); err != nil {
+					runtime.LogError(ctx, "本地 API 启动失败："+err.Error())
+				}
 			}
 		},
 		OnShutdown: func(ctx context.Context) { a.shutdown() },

@@ -1,4 +1,4 @@
-# ProxyCore 0.4.3
+# ProxyCore 0.4.4
 
 Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScript、Naive UI。Go 程序负责本机监听、端口与节点管理、代理组合和连接转发。SSH 使用 golang.org/x/crypto/ssh，VLESS、Trojan、VMess 和 Shadowsocks 使用嵌入的 Xray-core。程序不调用 mihomo.exe、xray.exe 或系统 ssh 命令。
 
@@ -58,6 +58,8 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 
 检测请求通过所选代理链访问 ipinfo.io，失败后尝试 api.ipify.org，每次最多 12 秒，不直连兜底。服务会看到代理出口地址。界面展示 IP、可用时的国家或地区、检测时间和成功请求的 HTTPS 耗时（含代理握手、TLS 及响应读取，不包括排队、创建临时监听器和先前失败请求）。结果只保存在内存中，停止状态显示的也是上次检测结果。
 
+程序重开时自动恢复上次成功启动的端口。手动停止的端口保持关闭。从旧版升级后，首次手动启动时开始记录。
+
 ### 自动重连
 
 每个端口默认开启，可先停止端口，再点击编辑关闭。配置库升级不改变现有节点和端口映射。
@@ -92,3 +94,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 - `core_test.go`、`features_test.go` 和 `xray_test.go` 使用本机临时服务检查 SSH 认证、主机指纹、订阅更新、链式转发、多协议数据往返及加密存储。
 
 本项目使用的第三方依赖版本见 `go.mod`、`go.sum` 和 `frontend/package-lock.json`。内嵌的 [Xray-core](https://github.com/XTLS/Xray-core) 使用 MPL-2.0。此版本用于本地试用，尚未制作安装包、数字签名或分发用的第三方许可清单。
+
+### 定时检测与本地 REST API
+
+程序每 5 分钟检测已开启端口的出口 IP 和 HTTPS 耗时，同时最多检测 3 条线路。结果显示在端口列表，正在检测的线路会跳过。
+
+本地 API 使用随机回环端口，每次启动生成新令牌。PowerShell 查询端口的示例：
+
+```powershell
+$api = Get-Content -Raw "$env:LOCALAPPDATA\ProxyCore\api.json" | ConvertFrom-Json
+$headers = @{ Authorization = "Bearer $($api.token)" }
+Invoke-RestMethod "$($api.url)/v1/ports" -Headers $headers
+```
+
+对 `/v1/ports/{端口}/start`、`/stop` 或 `/probe` 发送带相同请求头的 POST 请求，可以启动、停止或提交异步检测。再次 GET 端口列表可读取结果。

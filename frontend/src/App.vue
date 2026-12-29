@@ -582,7 +582,7 @@ watch(page, () => (search.value = ''))
         <button v-for="(tab, i) in tabs" :key="i" :class="{ selected: page === i }" @click="page = i">
           <component :is="tab.icon" />{{ tab.name }}<b>{{ count[i] }}</b>
         </button>
-        <div class="version">ProxyCore · v0.4.3</div>
+        <div class="version">ProxyCore · v0.4.4</div>
       </aside>
       <main>
         <header>
@@ -806,6 +806,7 @@ watch(page, () => (search.value = ''))
                       {{ node(row.Entry)?.Kind.toUpperCase()
                       }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}
                     </small>
+                    <small v-if="row.RestoreError" class="check-error">恢复失败：{{ row.RestoreError }}</small>
                     <small v-if="row.RestartNeeded" class="check-error">订阅已更新，重启端口后生效</small>
                     <small v-if="row.SSHStatus" class="check-error" :title="row.SSHStatus">{{
                       row.SSHStatus

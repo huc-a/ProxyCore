@@ -33,6 +33,7 @@ export type LiveRoute = Route & {
   Starting: boolean
   Active: number
   Failures: number
+  RestoreError?: string
   SSHStatus: string
   Reconnects: number
   Check: {

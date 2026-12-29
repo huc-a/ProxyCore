@@ -14,6 +14,7 @@ type App struct {
 	store             store
 	lib               Library
 	running           map[int]*listener
+	restoreErrors     map[int]string
 	starting          map[int]bool
 	initError, closed bool
 	checks            map[int]*checkJob
@@ -28,6 +29,7 @@ type RouteView struct {
 	Running, Starting, RestartNeeded bool
 	Active, Failures                 int64
 	Check                            CheckResult
+	RestoreError                     string
 	SSHStatus                        string
 	Reconnects                       int
 }
@@ -57,7 +59,7 @@ func (a *App) State() (View, error) {
 		v.Nodes = append(v.Nodes, n)
 	}
 	for _, r := range a.lib.Routes {
-		x := RouteView{Route: r, Starting: a.starting[r.Port]}
+		x := RouteView{Route: r, RestoreError: a.restoreErrors[r.Port], Starting: a.starting[r.Port]}
 		if job := a.checks[r.Port]; job != nil {
 			x.Check = job.result
 		}
@@ -98,8 +100,9 @@ func (a *App) commit(l Library) error {
 
 // Display names must not invalidate an active probe or its last result.
 func (l Library) sameCheckTarget(previous Library, target Route) bool {
+	target.Resume = false
 	target.Alias = ""
-	if !slices.ContainsFunc(l.Routes, func(r Route) bool { r.Alias = ""; return r == target }) {
+	if !slices.ContainsFunc(l.Routes, func(r Route) bool { r.Resume = false; r.Alias = ""; return r == target }) {
 		return false
 	}
 	for _, name := range []string{target.Entry, target.Exit} {
@@ -214,6 +217,7 @@ func (a *App) busy(p int) bool { return a.running[p] != nil || a.starting[p] }
 func (a *App) SaveRoute(old int, r Route) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	r.Resume = false
 	r.Alias = strings.TrimSpace(r.Alias)
 	if a.busy(old) || a.busy(r.Port) {
 		return errors.New("请先停止相关端口")
@@ -243,7 +247,38 @@ func (a *App) DeleteRoute(p int) error {
 	return a.commit(l)
 }
 
-func (a *App) Start(p int) error {
+func (a *App) restorePorts() {
+	var ports []int
+	for _, r := range a.lib.Routes {
+		if r.Resume {
+			ports = append(ports, r.Port)
+		}
+	}
+	a.restoreErrors = make(map[int]string)
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		for _, p := range ports {
+			_ = a.start(p, true)
+		}
+	}()
+}
+
+func (a *App) rememberPort(p int, resume bool) error {
+	l := a.lib
+	for i, r := range l.Routes {
+		if r.Port == p && r.Resume != resume {
+			l.Routes = slices.Clone(l.Routes)
+			l.Routes[i].Resume = resume
+			return a.commit(l)
+		}
+	}
+	return nil
+}
+
+func (a *App) Start(p int) error { return a.start(p, false) }
+
+func (a *App) start(p int, restoring bool) error {
 	a.mu.Lock()
 	if e := a.ready(); e != nil {
 		a.mu.Unlock()
@@ -255,6 +290,11 @@ func (a *App) Start(p int) error {
 		return errors.New("端口不存在或正在使用")
 	}
 	r := a.lib.Routes[i]
+	if restoring && !r.Resume {
+		a.mu.Unlock()
+		return nil
+	}
+	delete(a.restoreErrors, p)
 	entry, exit := a.lib.node(r.Entry), a.lib.node(r.Exit)
 	if job := a.checks[p]; job != nil && job.result.Busy {
 		a.cancelCheck(p)
@@ -266,11 +306,18 @@ func (a *App) Start(p int) error {
 	defer a.mu.Unlock()
 	delete(a.starting, p)
 	if e != nil {
+		if restoring {
+			a.restoreErrors[p] = e.Error()
+		}
 		return e
 	}
 	if a.closed {
 		l.stop()
 		return errors.New("程序正在退出")
+	}
+	if err := a.rememberPort(p, true); err != nil {
+		l.stop()
+		return err
 	}
 	a.running[p] = l
 	return nil
@@ -282,6 +329,11 @@ func (a *App) Stop(p int) error {
 		a.mu.Unlock()
 		return errors.New("端口状态切换中")
 	}
+	if err := a.rememberPort(p, false); err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	delete(a.restoreErrors, p)
 	l := a.running[p]
 	if l == nil {
 		a.mu.Unlock()

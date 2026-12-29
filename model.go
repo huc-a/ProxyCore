@@ -32,6 +32,7 @@ type Route struct {
 	Port        int
 	Entry, Exit string
 	NoReconnect bool
+	Resume      bool
 }
 type Library struct {
 	Nodes         []Node

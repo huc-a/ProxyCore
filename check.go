@@ -45,6 +45,27 @@ func (a *App) CancelChecks() {
 // A zero port means all routes. A stopped route gets its own ephemeral
 // loopback listener, never a connection to another process on the saved port.
 func (a *App) Probe(port int) (int, error) {
+	return a.probe(port, false)
+}
+
+func (a *App) startHealthChecks(ctx context.Context, interval time.Duration) {
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = a.probe(0, true)
+			}
+		}
+	}()
+}
+
+func (a *App) probe(port int, runningOnly bool) (int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.ready(); err != nil {
@@ -56,7 +77,7 @@ func (a *App) Probe(port int) (int, error) {
 	}
 	count := 0
 	for _, r := range a.lib.Routes {
-		if (port != 0 && port != r.Port) || a.starting[r.Port] {
+		if (port != 0 && port != r.Port) || a.starting[r.Port] || (runningOnly && a.running[r.Port] == nil) {
 			continue
 		}
 		if j := a.checks[r.Port]; j != nil && j.result.Busy {
