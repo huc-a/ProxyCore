@@ -135,8 +135,29 @@ func (n Node) validateTransport() error {
 	if strings.IndexFunc(n.Name+n.WSHost+n.Path+n.ServiceName+n.Authority+n.ALPN+n.SpiderX+n.Secret, unicode.IsControl) >= 0 {
 		return errLink
 	}
+	if n.ECH != "" {
+		if !n.TLS {
+			return errors.New("ECH 需要 TLS")
+		}
+		if strings.Contains(n.ECH, "://") {
+			host, resolver, found := strings.Cut(n.ECH, "+")
+			if !found {
+				resolver = host
+			} else if !validHost(host) {
+				return errors.New("ECH 查询域名无效")
+			}
+			if !validSubURL(resolver) || strings.Contains(resolver, "+") {
+				return errors.New("ECH 查询需要有效的 HTTPS DNS 地址")
+			}
+		} else if _, err := base64.StdEncoding.DecodeString(n.ECH); err != nil {
+			return errors.New("ECH 配置编码无效")
+		}
+	}
+	if n.XHTTPMode != "" && (n.Network != "xhttp" || (n.XHTTPMode != "auto" && n.XHTTPMode != "stream-up" && n.XHTTPMode != "stream-one" && n.XHTTPMode != "packet-up")) {
+		return errors.New("XHTTP 模式无效")
+	}
 	switch n.Network {
-	case "ws", "httpupgrade":
+	case "ws", "httpupgrade", "xhttp":
 		if n.Path != "" && !strings.HasPrefix(n.Path, "/") {
 			return errors.New("传输路径必须以 / 开头")
 		}

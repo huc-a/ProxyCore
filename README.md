@@ -1,4 +1,4 @@
-# ProxyCore 0.4.4
+# ProxyCore 0.4.9
 
 Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScript、Naive UI。Go 程序负责本机监听、端口与节点管理、代理组合和连接转发。SSH 使用 golang.org/x/crypto/ssh，VLESS、Trojan、VMess 和 Shadowsocks 使用嵌入的 Xray-core。程序不调用 mihomo.exe、xray.exe 或系统 ssh 命令。
 

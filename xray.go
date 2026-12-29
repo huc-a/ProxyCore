@@ -50,6 +50,8 @@ func xrayOutbound(n Node) (upstream, error) {
 	switch n.Network {
 	case "ws", "httpupgrade":
 		stream[n.Network+"Settings"] = obj{"path": n.Path, "host": n.WSHost}
+	case "xhttp":
+		stream["xhttpSettings"] = obj{"host": n.WSHost, "path": n.Path, "mode": n.XHTTPMode}
 	case "grpc":
 		stream["grpcSettings"] = obj{"serviceName": n.ServiceName, "authority": n.Authority, "multiMode": n.MultiMode}
 	}
@@ -63,6 +65,9 @@ func xrayOutbound(n Node) (upstream, error) {
 		}
 		stream["security"] = "tls"
 		tls := obj{"serverName": sni, "fingerprint": n.ClientFP}
+		if n.ECH != "" {
+			tls["echConfigList"] = n.ECH
+		}
 		if n.ALPN != "" {
 			tls["alpn"] = strings.Split(n.ALPN, ",")
 		}

@@ -47,6 +47,7 @@ export type LiveRoute = Route & {
   }
 }
 export type Sub = {
+  ECHResolver: string
   Name: string
   Domain: string
   Hours: number
@@ -55,7 +56,7 @@ export type Sub = {
   Status: string
   Updating: boolean
 }
-export type Snapshot = { Subscriptions: Sub[]; Nodes: NodeInfo[]; Routes: LiveRoute[] }
+export type Snapshot = { NodeChecks?: Record<string, LiveRoute["Check"]>; Subscriptions: Sub[]; Nodes: NodeInfo[]; Routes: LiveRoute[] }
 export type LinkReport = {
   Rows: {
     Line: number
@@ -73,6 +74,7 @@ export type LinkReport = {
   Duplicates: number
 }
 interface Backend {
+  SaveSubscriptionDNS(name: string, url: string, hours: number, edit: boolean, resolver: string): Promise<void>
   SaveSubscription(name: string, url: string, hours: number, edit: boolean): Promise<void>
   RefreshSubscription(name: string): Promise<void>
   RemoveSubscription(name: string, keep: boolean): Promise<void>
@@ -80,6 +82,7 @@ interface Backend {
   ImportLinks(text: string, fallback: string): Promise<LinkReport>
   ReadSSHLink(text: string): Promise<NodeInfo>
   State(): Promise<Snapshot>
+  ProbeNode(name: string): Promise<void>
   Probe(port: number): Promise<number>
   CancelChecks(): Promise<void>
   SaveNode(n: NodeInfo, edit: boolean): Promise<void>
@@ -87,6 +90,7 @@ interface Backend {
   SaveNames(port: number, alias: string, nodes: Record<string, string>): Promise<void>
   SaveRoute(old: number, r: Route): Promise<void>
   DeleteRoute(port: number): Promise<void>
+  Restart(): Promise<void>
   Start(port: number): Promise<void>
   Stop(port: number): Promise<void>
   SSHFingerprint(h: string, p: number, u: string): Promise<string>

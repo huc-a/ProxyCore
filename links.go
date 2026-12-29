@@ -195,7 +195,7 @@ func parseURI(raw string) (Node, error) {
 			return Node{}, errLink
 		}
 		switch key {
-		case "type", "security", "encryption", "sni", "servername", "fp", "host", "path", "allowinsecure", "insecure", "flow", "headertype", "pbk", "sid", "spx", "servicename", "authority", "mode", "alpn", "scy":
+		case "type", "security", "encryption", "sni", "servername", "fp", "host", "path", "allowinsecure", "insecure", "flow", "headertype", "pbk", "sid", "spx", "servicename", "authority", "mode", "alpn", "scy", "ech":
 		default:
 			if vals[0] != "" {
 				return Node{}, errors.New("链接包含尚未支持的附加参数，请核对传输配置")
@@ -242,12 +242,17 @@ func parseURI(raw string) (Node, error) {
 	}
 	n.Flow, n.ShortID, n.SpiderX, n.ALPN = options["flow"], options["sid"], options["spx"], options["alpn"]
 	n.Authority, n.ServiceName = options["authority"], options["servicename"]
-	switch options["mode"] {
-	case "", "gun":
-	case "multi":
-		n.MultiMode = true
-	default:
-		return Node{}, errors.New("无效的 gRPC 模式")
+	n.ECH = options["ech"]
+	if n.Network == "xhttp" {
+		n.XHTTPMode = options["mode"]
+	} else {
+		switch options["mode"] {
+		case "", "gun":
+		case "multi":
+			n.MultiMode = true
+		default:
+			return Node{}, errors.New("无效的 gRPC 模式")
+		}
 	}
 	n.SNI = options["sni"]
 	if n.SNI == "" {
@@ -264,7 +269,7 @@ func parseURI(raw string) (Node, error) {
 			n.Authority = n.WSHost
 		}
 		n.WSHost, n.Path = "", ""
-	} else if n.Network == "ws" || n.Network == "httpupgrade" {
+	} else if n.Network == "xhttp" || n.Network == "ws" || n.Network == "httpupgrade" {
 		if n.Path == "" {
 			n.Path = "/"
 		}

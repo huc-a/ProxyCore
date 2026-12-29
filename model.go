@@ -25,6 +25,7 @@ type Node struct {
 	Cipher, Flow, PublicKey, ShortID, SpiderX, ALPN string
 	ServiceName, Authority                          string
 	MultiMode                                       bool
+	ECH, XHTTPMode                                  string
 	Source, SourceName                              string
 }
 type Route struct {

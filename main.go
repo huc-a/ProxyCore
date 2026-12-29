@@ -17,6 +17,10 @@ import (
 var assets embed.FS
 
 func main() {
+	if err := waitForRestart(os.Args[1:]); err != nil {
+		println(err.Error())
+		return
+	}
 	a := &App{running: map[int]*listener{}, starting: map[int]bool{}}
 	err := wails.Run(&options.App{
 		Title: "ProxyCore", Width: 1160, Height: 770, MinWidth: 960, MinHeight: 640,

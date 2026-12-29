@@ -150,16 +150,27 @@ const ports = computed(() =>
     ),
   ).sort((a, b) => a.Port - b.Port),
 )
+const sourceGroup = ref<string | null>(null)
+const sourceOptions = computed(() => [
+  { label: '手动节点', value: '' },
+  ...state.value.Subscriptions.map(s => ({label: s.Name, value: s.Name})),
+])
+watch(sourceOptions, opts => {
+  if (!opts.some(o => o.value === sourceGroup.value)) sourceGroup.value = null
+})
 const nodes = computed(() =>
   state.value.Nodes.filter(
-    (n) => residential(n) === (page.value === 2) && match(n.Name, n.Alias, n.Host, n.Kind, n.Port, n.Source),
+    (n) => residential(n) === (page.value === 2) && (page.value !== 1 || sourceGroup.value === null || n.Source === sourceGroup.value) && match(n.Name, n.Alias, n.Host, n.Kind, n.Port, n.Source),
   ),
 )
 const asOption = (n: NodeInfo) => ({
   label: (n.Alias ? n.Alias + ' · ' : '') + n.Name + ' · ' + n.Kind.toUpperCase(),
   value: n.Name,
 })
-const entries = computed(() => state.value.Nodes.map(asOption)),
+const entries = computed(() => sourceOptions.value.map(s => ({
+  type: 'group' as const, key: 'group:'+s.value, label: s.label,
+  children: state.value.Nodes.filter(n => n.Source === s.value).map(asOption),
+})).filter(g => g.children.length)),
   exits = computed(() => state.value.Nodes.filter(residential).map(asOption))
 const sshKinds = [
   { value: 'ssh', label: 'SSH' },
@@ -175,7 +186,7 @@ const n = ref<NodeInfo>(blank()),
 const r = ref<Route>({ Alias: '', Entry: '', Exit: '', Port: 12801, NoReconnect: false }),
   old = ref(0)
 const isSSH = computed(() => n.value.Kind === 'ssh')
-const sub = ref({ name: '', url: '', hours: 24, edit: false, keep: true })
+const sub = ref({ name: '', url: '', resolver: '', hours: 24, edit: false, keep: true })
 const feeds = computed(() => state.value.Subscriptions.filter((s) => match(s.Name, s.Domain)))
 // Filter and sort the full list before selecting the rows for the current page.
 const sizeOptions = [5, 10, 20, 50, 100].map((value) => ({ value, label: value + ' 条 / 页' }))
@@ -201,6 +212,38 @@ function pageRows<T>(rows: T[]) {
 }
 const visiblePorts = computed(() => pageRows(ports.value))
 const visibleNodes = computed(() => pageRows(nodes.value))
+const checkedNodes = ref<string[]>([])
+const submittingNodes = ref(false)
+const selectedNodes = computed(() =>
+  visibleNodes.value.filter(n => checkedNodes.value.includes(n.Name)),
+)
+const pendingNodes = computed(() =>
+  selectedNodes.value.filter(n => !state.value.NodeChecks?.[n.Name]?.Busy),
+)
+function selectNode(name: string, event: Event) {
+  if ((event.target as HTMLInputElement).checked) {
+    if (!checkedNodes.value.includes(name)) checkedNodes.value.push(name)
+  } else {
+    checkedNodes.value = checkedNodes.value.filter(n => n !== name)
+  }
+}
+function selectNodePage(event: Event) {
+  checkedNodes.value = (event.target as HTMLInputElement).checked
+    ? visibleNodes.value.map(n => n.Name)
+    : []
+}
+async function probeSelectedNodes() {
+  if (submittingNodes.value || !pendingNodes.value.length) return
+  submittingNodes.value = true
+  try {
+    const results = await Promise.allSettled(pendingNodes.value.map(n => api.ProbeNode(n.Name)))
+    const failed = results.filter(r => r.status === 'rejected').length
+    notify('已提交 ' + (results.length - failed) + ' 个节点检测' + (failed ? '，' + failed + ' 个提交失败' : ''), !!failed)
+    await refresh()
+  } finally {
+    submittingNodes.value = false
+  }
+}
 const visibleFeeds = computed(() => pageRows(feeds.value))
 watch(pageSize, (size) => {
   try {
@@ -214,20 +257,20 @@ watch(lastPage, (last) => {
 })
 function openSub(item?: Sub, url = '', remove = false) {
   resetLinks()
-  sub.value = { name: item?.Name || '', url, hours: item?.Hours ?? 24, edit: !!item, keep: true }
+  sub.value = { name: item?.Name || '', url, resolver:item?.ECHResolver || '', hours: item?.Hours ?? 24, edit: !!item, keep: true }
   open(remove ? 'remove' : 'sub')
 }
 function viewSource(name: string) {
   page.value = 1
   nextTick(() => {
-    search.value = name
+    search.value = ""; sourceGroup.value = name
   })
 }
 function saveSub() {
   const { name, url, hours, edit } = sub.value
   run(
     async () => {
-      await api.SaveSubscription(name, url, hours, edit)
+      await api.SaveSubscriptionDNS(name, url, hours, edit, sub.value.resolver)
       page.value = 3
       search.value = ''
     },
@@ -285,6 +328,14 @@ async function loadKey(e: Event) {
     if (dest === n.value && dest.KeyAuth) dest.Secret = text
   } catch {
     error.value = '无法读取私钥文件'
+  }
+}
+async function testNode(name: string) {
+  try {
+    await api.ProbeNode(name)
+    await refresh()
+  } catch (e) {
+    notify(String(e), true)
   }
 }
 function chooseMode(paste: boolean) {
@@ -551,10 +602,11 @@ async function setListeners(start: boolean) {
   }
 }
 const listBody = ref<HTMLDivElement>()
-watch([search, page, pageSize], () => {
+watch([search, page, pageSize, sourceGroup], () => {
   currentPage.value = 1
 })
-watch([search, page, pageSize, currentPage], () => {
+watch([search, page, pageSize, currentPage, sourceGroup], () => {
+  checkedNodes.value = []
   listBody.value?.scrollTo(0, 0)
   checked.value = []
 })
@@ -582,7 +634,12 @@ watch(page, () => (search.value = ''))
         <button v-for="(tab, i) in tabs" :key="i" :class="{ selected: page === i }" @click="page = i">
           <component :is="tab.icon" />{{ tab.name }}<b>{{ count[i] }}</b>
         </button>
-        <div class="version">ProxyCore · v0.4.4</div>
+        <div class="version">
+          <button :disabled="busy" title="重启程序，恢复已开启的端口" @click="run(() => api.Restart(), '')">
+            <RotateCw :size="15" />重启程序
+          </button>
+          ProxyCore · v0.4.9
+        </div>
       </aside>
       <main>
         <header>
@@ -681,6 +738,11 @@ watch(page, () => (search.value = ''))
                 ><ScanLine />检测全部</n-button
               >
             </template>
+            <n-button v-if="page === 1 || page === 2" type="primary" secondary size="small"
+              :disabled="submittingNodes || !pendingNodes.length" @click="probeSelectedNodes">
+              <ScanLine />检测所选{{ selectedNodes.length ? '（' + selectedNodes.length + '）' : '' }}
+            </n-button>
+            <n-select v-if="page === 1" v-model:value="sourceGroup" clearable filterable placeholder="全部分组" :options="sourceOptions" size="small" style="width: 180px" />
             <n-input
               v-model:value="search"
               clearable
@@ -921,16 +983,22 @@ watch(page, () => (search.value = ''))
             <table v-else>
               <thead>
                 <tr>
-                  <th>名称</th>
+                  <th><div class="port-head"><input type="checkbox" aria-label="全选本页节点"
+                    title="全选本页节点，翻页后清空勾选"
+                    :checked="visibleNodes.length > 0 && selectedNodes.length === visibleNodes.length"
+                    :indeterminate="selectedNodes.length > 0 && selectedNodes.length < visibleNodes.length"
+                    @change="selectNodePage" />名称</div></th>
                   <th>协议</th>
                   <th>服务器</th>
+                  <th>节点检测</th>
                   <th>操作</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="item in visibleNodes" :key="item.Name">
+                <tr v-for="item in visibleNodes" :key="item.Name" :class="{ picked: checkedNodes.includes(item.Name) }">
                   <td>
-                    <div class="name">{{ item.Alias || item.Name }}</div>
+                    <div class="inline"><input type="checkbox" :checked="checkedNodes.includes(item.Name)" @change="selectNode(item.Name, $event)"
+                      :aria-label="'选择节点 ' + item.Name" /><span class="name">{{ item.Alias || item.Name }}</span></div>
                     <small v-if="item.Alias" class="name">{{ item.Name }}</small>
                     <small v-if="item.Source" class="name">订阅 · {{ item.Source }}</small>
                   </td>
@@ -954,7 +1022,15 @@ watch(page, () => (search.value = ''))
                     </div>
                   </td>
                   <td>
+                    <template v-if="state.NodeChecks?.[item.Name]?.IP">
+                      {{ state.NodeChecks[item.Name].Millis }} ms
+                      <small>{{ state.NodeChecks[item.Name].IP }} {{ state.NodeChecks[item.Name].Country }}</small>
+                    </template>
+                    <span v-else>{{ state.NodeChecks?.[item.Name]?.Message || '—' }}</span>
+                  </td>
+                  <td>
                     <div class="inline">
+                      <n-button text type="primary" :disabled="state.NodeChecks?.[item.Name]?.Busy" @click="testNode(item.Name)">检测</n-button>
                       <n-button text type="primary" @click="addRoute(undefined, item.Name)">建端口</n-button
                       ><button
                         title="自定义节点别名"
@@ -1074,6 +1150,7 @@ watch(page, () => (search.value = ''))
               :input-props="{ autocomplete: 'new-password' }"
               :placeholder="sub.edit ? '留空保留现有地址' : 'https://…'"
           /></label>
+          <label>ECH 查询服务（可选）<n-input v-model:value="sub.resolver" placeholder="留空使用节点配置，或填写 HTTPS DNS 地址" /></label>
           <label
             >自动更新<n-select
               v-model:value="sub.hours"

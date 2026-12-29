@@ -14,16 +14,16 @@ import (
 )
 
 type Subscription struct {
-	Name, URL        string
-	Hours            int
-	Attempt, Success int64
-	Status           string
+	Name, URL, ECHResolver string
+	Hours                  int
+	Attempt, Success       int64
+	Status                 string
 }
 
 type SubscriptionView struct {
-	Name, Domain, Last, Status string
-	Hours, Count               int
-	Updating                   bool
+	Name, Domain, Last, Status, ECHResolver string
+	Hours, Count                            int
+	Updating                                bool
 }
 
 func (a *App) subscriptionViews() []SubscriptionView {
@@ -33,7 +33,7 @@ func (a *App) subscriptionViews() []SubscriptionView {
 		counts[n.Source]++
 	}
 	for _, s := range a.lib.Subscriptions {
-		v := SubscriptionView{Name: s.Name, Hours: s.Hours, Count: counts[s.Name], Status: s.Status, Updating: a.updating[s.Name]}
+		v := SubscriptionView{Name: s.Name, ECHResolver: s.ECHResolver, Hours: s.Hours, Count: counts[s.Name], Status: s.Status, Updating: a.updating[s.Name]}
 		if u, e := url.Parse(s.URL); e == nil {
 			v.Domain = u.Hostname()
 		}
@@ -89,7 +89,14 @@ func (s Subscription) due(now time.Time) bool {
 }
 
 func (a *App) SaveSubscription(name, link string, hours int, edit bool) error {
-	return a.syncSubscription(Subscription{Name: strings.TrimSpace(name), URL: strings.TrimSpace(link), Hours: hours}, !edit, false)
+	return a.SaveSubscriptionDNS(name, link, hours, edit, "")
+}
+func (a *App) SaveSubscriptionDNS(name, link string, hours int, edit bool, resolver string) error {
+	resolver = strings.TrimSpace(resolver)
+	if resolver != "" && (!validSubURL(resolver) || strings.Contains(resolver, "+")) {
+		return errors.New("请填写有效的 HTTPS DNS 地址")
+	}
+	return a.syncSubscription(Subscription{ECHResolver: resolver, Name: strings.TrimSpace(name), URL: strings.TrimSpace(link), Hours: hours}, !edit, false)
 }
 func (a *App) RefreshSubscription(name string) error {
 	return a.syncSubscription(Subscription{Name: name, Hours: -1}, false, false)
@@ -147,6 +154,8 @@ func (a *App) syncSubscription(s Subscription, create, scheduled bool) error {
 		}
 		if s.Hours == -1 {
 			s = old
+		} else if s.URL == "" && old.ECHResolver != s.ECHResolver {
+			s.URL = old.URL
 		} else if s.URL == "" {
 			if s.Hours < 0 || s.Hours > 720 {
 				return errors.New("更新周期应为 0 至 720 小时")
@@ -201,6 +210,16 @@ func (a *App) syncSubscription(s Subscription, create, scheduled bool) error {
 			return errors.New("该订阅地址已添加")
 		}
 	}
+	for j, n := range feed.nodes {
+		if s.ECHResolver != "" && strings.Contains(n.ECH, "://") {
+			domain, _, found := strings.Cut(n.ECH, "+")
+			if found {
+				feed.nodes[j].ECH = domain + "+" + s.ECHResolver
+			} else {
+				feed.nodes[j].ECH = s.ECHResolver
+			}
+		}
+	}
 	s.Success = s.Attempt
 	s.Status = l.mergeFeed(s.Name, feed)
 	if create {
@@ -212,7 +231,9 @@ func (a *App) syncSubscription(s Subscription, create, scheduled bool) error {
 }
 
 func fetchFeed(ctx context.Context, link string) (nodeFeed, error) {
-	client := http.Client{Timeout: 20 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+	transport := feedTransport()
+	defer transport.CloseIdleConnections()
+	client := http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 4 || !validSubURL(r.URL.String()) {
 			return errors.New("无效跳转")
 		}
@@ -223,7 +244,7 @@ func fetchFeed(ctx context.Context, link string) (nodeFeed, error) {
 	if e != nil {
 		return nodeFeed{}, errors.New("订阅链接格式错误")
 	}
-	req.Header.Set("User-Agent", "ProxyCore/0.4.4")
+	req.Header.Set("User-Agent", "ProxyCore/0.4.9")
 	resp, e := client.Do(req)
 	if e != nil {
 		return nodeFeed{}, errors.New("订阅请求失败，请检查网络、证书或链接")

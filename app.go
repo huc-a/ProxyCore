@@ -9,20 +9,21 @@ import (
 )
 
 type App struct {
-	ctx               context.Context
-	mu                sync.Mutex
-	store             store
-	lib               Library
-	running           map[int]*listener
-	restoreErrors     map[int]string
-	starting          map[int]bool
-	initError, closed bool
-	checks            map[int]*checkJob
-	checkSlots        chan struct{}
-	workers           sync.WaitGroup
-	subCtx            context.Context
-	subCancel         context.CancelFunc
-	updating          map[string]bool
+	ctx                           context.Context
+	mu                            sync.Mutex
+	store                         store
+	lib                           Library
+	running                       map[int]*listener
+	restoreErrors                 map[int]string
+	starting                      map[int]bool
+	initError, closed, restarting bool
+	nodeChecks                    map[string]*checkJob
+	checks                        map[int]*checkJob
+	checkSlots                    chan struct{}
+	workers                       sync.WaitGroup
+	subCtx                        context.Context
+	subCancel                     context.CancelFunc
+	updating                      map[string]bool
 }
 type RouteView struct {
 	Route
@@ -34,6 +35,7 @@ type RouteView struct {
 	Reconnects                       int
 }
 type View struct {
+	NodeChecks    map[string]CheckResult
 	Nodes         []Node
 	Routes        []RouteView
 	Subscriptions []SubscriptionView
@@ -53,6 +55,10 @@ func (a *App) State() (View, error) {
 		return View{}, err
 	}
 	v := View{Nodes: []Node{}, Routes: []RouteView{}}
+	v.NodeChecks = make(map[string]CheckResult, len(a.nodeChecks))
+	for name, j := range a.nodeChecks {
+		v.NodeChecks[name] = j.result
+	}
 	v.Subscriptions = a.subscriptionViews()
 	for _, n := range a.lib.Nodes {
 		n.Secret, n.Passphrase, n.PrivateKey = "", "", ""
@@ -92,6 +98,12 @@ func (a *App) commit(l Library) error {
 	for p, j := range a.checks {
 		if !l.sameCheckTarget(a.lib, j.route) {
 			a.cancelCheck(p)
+		}
+	}
+	for name, j := range a.nodeChecks {
+		if identity(l.node(name)) != identity(a.lib.node(name)) {
+			j.cancel()
+			delete(a.nodeChecks, name)
 		}
 	}
 	a.lib = l
@@ -360,6 +372,9 @@ func (a *App) shutdown() {
 	}
 	for p := range a.checks {
 		a.cancelCheck(p)
+	}
+	for _, j := range a.nodeChecks {
+		j.cancel()
 	}
 	all := a.running
 	a.running = map[int]*listener{}

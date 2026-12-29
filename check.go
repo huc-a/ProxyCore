@@ -21,9 +21,10 @@ type CheckResult struct {
 	Millis                           int64
 }
 type checkJob struct {
-	route  Route
-	cancel context.CancelFunc
-	result CheckResult
+	nodeName string
+	route    Route
+	cancel   context.CancelFunc
+	result   CheckResult
 }
 
 func (a *App) cancelCheck(p int) {
@@ -39,6 +40,38 @@ func (a *App) CancelChecks() {
 		if j.result.Busy {
 			a.cancelCheck(p)
 		}
+	}
+}
+
+// ProbeNode opens a temporary loopback listener for the node alone.
+func (a *App) ProbeNode(name string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.ready(); err != nil {
+		return err
+	}
+	n := a.lib.node(name)
+	if n.Name == "" {
+		return errors.New("节点不存在")
+	}
+	if j := a.nodeChecks[name]; j != nil && j.result.Busy {
+		return nil
+	}
+	if a.nodeChecks == nil {
+		a.nodeChecks = make(map[string]*checkJob)
+	}
+	a.initCheckSlots()
+	ctx, cancel := context.WithCancel(a.ctx)
+	j := &checkJob{nodeName: name, cancel: cancel, result: CheckResult{Busy: true, Message: "排队中"}}
+	a.nodeChecks[name] = j
+	a.workers.Add(1)
+	go a.runCheck(ctx, j, nil, n, Node{})
+	return nil
+}
+
+func (a *App) initCheckSlots() {
+	if a.checkSlots == nil {
+		a.checkSlots = make(chan struct{}, 3)
 	}
 }
 
@@ -73,8 +106,8 @@ func (a *App) probe(port int, runningOnly bool) (int, error) {
 	}
 	if a.checks == nil {
 		a.checks = map[int]*checkJob{}
-		a.checkSlots = make(chan struct{}, 3)
 	}
+	a.initCheckSlots()
 	count := 0
 	for _, r := range a.lib.Routes {
 		if (port != 0 && port != r.Port) || a.starting[r.Port] || (runningOnly && a.running[r.Port] == nil) {
@@ -100,7 +133,11 @@ func (a *App) probe(port int, runningOnly bool) (int, error) {
 func (a *App) publish(j *checkJob, result CheckResult) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.checks[j.route.Port] != j {
+	current := a.checks[j.route.Port]
+	if j.nodeName != "" {
+		current = a.nodeChecks[j.nodeName]
+	}
+	if current != j {
 		return false
 	}
 	j.result = result

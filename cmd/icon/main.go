@@ -29,8 +29,8 @@ func main() {
 	var resources winres.ResourceSet
 	// Wails loads icon group 3 for the main window.
 	must(resources.SetIcon(winres.ID(3), icon))
-	info := version.Info{FileVersion: [4]uint16{0, 4, 4, 0}, ProductVersion: [4]uint16{0, 4, 4, 0}}
-	for k, v := range map[string]string{version.ProductName: "ProxyCore", version.FileDescription: "ProxyCore", version.OriginalFilename: "ProxyCore.exe", version.ProductVersion: "0.4.4", version.FileVersion: "0.4.4.0"} {
+	info := version.Info{FileVersion: [4]uint16{0, 4, 9, 0}, ProductVersion: [4]uint16{0, 4, 9, 0}}
+	for k, v := range map[string]string{version.ProductName: "ProxyCore", version.FileDescription: "ProxyCore", version.OriginalFilename: "ProxyCore.exe", version.ProductVersion: "0.4.9", version.FileVersion: "0.4.9.0"} {
 		must(info.Set(0, k, v))
 	}
 	resources.SetVersionInfo(info)
