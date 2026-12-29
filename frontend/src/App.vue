@@ -10,6 +10,7 @@ import {
   NConfigProvider,
   NCheckbox,
   NPopconfirm,
+  NPagination,
   zhCN,
 } from 'naive-ui'
 import {
@@ -176,6 +177,41 @@ const r = ref<Route>({ Alias: '', Entry: '', Exit: '', Port: 12801, NoReconnect:
 const isSSH = computed(() => n.value.Kind === 'ssh')
 const sub = ref({ name: '', url: '', hours: 24, edit: false, keep: true })
 const feeds = computed(() => state.value.Subscriptions.filter((s) => match(s.Name, s.Domain)))
+// Filter and sort the full list before selecting the rows for the current page.
+const sizeOptions = [5, 10, 20, 50, 100].map((value) => ({ value, label: value + ' 条 / 页' }))
+const sizeKey = 'proxycore.pageSize'
+function readPageSize() {
+  try {
+    const size = Number(localStorage.getItem(sizeKey))
+    if (sizeOptions.some((o) => o.value === size)) return size
+  } catch {
+    /* The WebView may have storage disabled. */
+  }
+  return 10
+}
+const pageSize = ref(readPageSize())
+const currentPage = ref(1)
+const totalRows = computed(() =>
+  page.value === 0 ? ports.value.length : page.value === 3 ? feeds.value.length : nodes.value.length,
+)
+const lastPage = computed(() => Math.max(1, Math.ceil(totalRows.value / pageSize.value)))
+const offset = computed(() => (currentPage.value - 1) * pageSize.value)
+function pageRows<T>(rows: T[]) {
+  return rows.slice(offset.value, offset.value + pageSize.value)
+}
+const visiblePorts = computed(() => pageRows(ports.value))
+const visibleNodes = computed(() => pageRows(nodes.value))
+const visibleFeeds = computed(() => pageRows(feeds.value))
+watch(pageSize, (size) => {
+  try {
+    localStorage.setItem(sizeKey, String(size))
+  } catch {
+    /* Keep the choice for this session. */
+  }
+})
+watch(lastPage, (last) => {
+  if (currentPage.value > last) currentPage.value = last
+})
 function openSub(item?: Sub, url = '', remove = false) {
   resetLinks()
   sub.value = { name: item?.Name || '', url, hours: item?.Hours ?? 24, edit: !!item, keep: true }
@@ -463,14 +499,16 @@ function saveRoute() {
     true,
   )
 }
-const selected = computed(() => ports.value.filter((row) => checked.value.includes(row.Port)))
+const selected = computed(() => visiblePorts.value.filter((row) => checked.value.includes(row.Port)))
 const targets = computed(() => (selected.value.length ? selected.value : ports.value))
-const allChecked = computed(() => ports.value.length > 0 && selected.value.length === ports.value.length)
+const allChecked = computed(
+  () => visiblePorts.value.length > 0 && selected.value.length === visiblePorts.value.length,
+)
 const scope = computed(() => (selected.value.length ? '所选' : search.value.trim() ? '筛选结果' : '全部'))
 const startable = computed(() => targets.value.filter((r) => !r.Running && !r.Starting))
 const stoppable = computed(() => targets.value.filter((r) => r.Running && !r.Starting))
 function selectAll(event: Event) {
-  checked.value = (event.target as HTMLInputElement).checked ? ports.value.map((r) => r.Port) : []
+  checked.value = (event.target as HTMLInputElement).checked ? visiblePorts.value.map((r) => r.Port) : []
 }
 async function setListeners(start: boolean) {
   if (busy.value) return
@@ -513,11 +551,14 @@ async function setListeners(start: boolean) {
   }
 }
 const listBody = ref<HTMLDivElement>()
-watch([search, page], () => {
+watch([search, page, pageSize], () => {
+  currentPage.value = 1
+})
+watch([search, page, pageSize, currentPage], () => {
   listBody.value?.scrollTo(0, 0)
   checked.value = []
 })
-watch(ports, (list) => {
+watch(visiblePorts, (list) => {
   const shown = new Set(list.map((t) => t.Port))
   checked.value = checked.value.filter((p) => shown.has(p))
 })
@@ -541,7 +582,7 @@ watch(page, () => (search.value = ''))
         <button v-for="(tab, i) in tabs" :key="i" :class="{ selected: page === i }" @click="page = i">
           <component :is="tab.icon" />{{ tab.name }}<b>{{ count[i] }}</b>
         </button>
-        <div class="version">ProxyCore · v0.4.2</div>
+        <div class="version">ProxyCore · v0.4.3</div>
       </aside>
       <main>
         <header>
@@ -657,10 +698,7 @@ watch(page, () => (search.value = ''))
           </div>
           <div class="list-scroll" ref="listBody">
             <div v-if="loading" class="empty">正在读取本地数据…</div>
-            <div
-              v-else-if="page === 3 ? !feeds.length : page === 0 ? !ports.length : !nodes.length"
-              class="empty"
-            >
+            <div v-else-if="!totalRows" class="empty">
               <template v-if="search"
                 ><Search />
                 <h3>没有匹配项</h3>
@@ -700,7 +738,8 @@ watch(page, () => (search.value = ''))
                     <div class="port-head">
                       <input
                         type="checkbox"
-                        aria-label="全选当前端口"
+                        aria-label="全选本页端口"
+                        title="全选本页端口，翻页后清空勾选"
                         :disabled="busy"
                         :checked="allChecked"
                         :indeterminate="selected.length > 0 && !allChecked"
@@ -716,7 +755,11 @@ watch(page, () => (search.value = ''))
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in ports" :key="row.Port" :class="{ picked: checked.includes(row.Port) }">
+                <tr
+                  v-for="row in visiblePorts"
+                  :key="row.Port"
+                  :class="{ picked: checked.includes(row.Port) }"
+                >
                   <td>
                     <div class="inline">
                       <input
@@ -839,7 +882,7 @@ watch(page, () => (search.value = ''))
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="s in feeds" :key="s.Name">
+                <tr v-for="s in visibleFeeds" :key="s.Name">
                   <td>
                     <div class="name">{{ s.Name }}</div>
                     <small>{{ s.Domain }}</small>
@@ -884,7 +927,7 @@ watch(page, () => (search.value = ''))
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="item in nodes" :key="item.Name">
+                <tr v-for="item in visibleNodes" :key="item.Name">
                   <td>
                     <div class="name">{{ item.Alias || item.Name }}</div>
                     <small v-if="item.Alias" class="name">{{ item.Name }}</small>
@@ -934,6 +977,28 @@ watch(page, () => (search.value = ''))
               </tbody>
             </table>
           </div>
+          <nav v-if="!loading && count[page]" class="pager" aria-label="列表分页">
+            <span class="pager-count" aria-live="polite">
+              <template v-if="totalRows"
+                >第 {{ offset + 1 }}–{{ Math.min(offset + pageSize, totalRows) }} 条 · </template
+              >共 {{ totalRows }} 条
+            </span>
+            <n-select
+              class="page-size"
+              size="small"
+              v-model:value="pageSize"
+              :options="sizeOptions"
+              aria-label="每页条数"
+              :disabled="busy"
+            />
+            <n-pagination
+              size="small"
+              v-model:page="currentPage"
+              :page-count="lastPage"
+              :page-slot="7"
+              :disabled="busy"
+            />
+          </nav>
         </article>
         <footer><LockKeyhole />配置由当前 Windows 帐户加密保存<span>TCP · 关闭窗口后停止转发</span></footer>
       </main>

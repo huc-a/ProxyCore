@@ -366,6 +366,24 @@ code {
 .routes {
   table-layout: fixed;
 }
+.pager {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 16px;
+  padding: 11px 18px;
+  border-top: 1px solid #e7ecf4;
+  color: #61718b;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pager-count {
+  margin-right: auto;
+  white-space: nowrap;
+}
+.pager .page-size {
+  width: 115px;
+}
 .list-scroll {
   min-height: 0;
   flex: 1;
