@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -88,13 +89,59 @@ func (a *App) commit(l Library) error {
 		return err
 	}
 	for p, j := range a.checks {
-		if !slices.Contains(l.Routes, j.route) || l.node(j.route.Entry) != a.lib.node(j.route.Entry) || l.node(j.route.Exit) != a.lib.node(j.route.Exit) {
+		if !l.sameCheckTarget(a.lib, j.route) {
 			a.cancelCheck(p)
 		}
 	}
 	a.lib = l
 	a.pending = nil
 	return nil
+}
+
+// Display names must not invalidate an active probe or its last result.
+func (l Library) sameCheckTarget(previous Library, target Route) bool {
+	target.Alias = ""
+	if !slices.ContainsFunc(l.Routes, func(r Route) bool { r.Alias = ""; return r == target }) {
+		return false
+	}
+	for _, name := range []string{target.Entry, target.Exit} {
+		old, current := previous.node(name), l.node(name)
+		old.Alias, current.Alias = "", ""
+		if old != current {
+			return false
+		}
+	}
+	return true
+}
+
+// SaveNames edits only labels, including on active routes and managed nodes.
+// The original node names remain the route keys and subscription identifiers.
+func (a *App) SaveNames(port int, alias string, nodes map[string]string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	l := a.lib
+	if port != 0 {
+		i := slices.IndexFunc(l.Routes, func(r Route) bool { return r.Port == port })
+		if i < 0 {
+			return errors.New("端口已不存在，请刷新后重试")
+		}
+		l.Routes = slices.Clone(l.Routes)
+		l.Routes[i].Alias = strings.TrimSpace(alias)
+		for name := range nodes {
+			if name != l.Routes[i].Entry && name != l.Routes[i].Exit {
+				return errors.New("线路已变更，请重新打开")
+			}
+		}
+	}
+	l.Nodes = slices.Clone(l.Nodes)
+	for name, value := range nodes {
+		i := slices.IndexFunc(l.Nodes, func(n Node) bool { return n.Name == name })
+		if i < 0 {
+			return errors.New("节点已不存在，请刷新后重试")
+		}
+		l.Nodes[i].Alias = strings.TrimSpace(value)
+	}
+	return a.commit(l)
 }
 
 func (a *App) SaveNode(n Node, edit bool) error {
@@ -141,6 +188,7 @@ func (a *App) SaveNode(n Node, edit bool) error {
 			}
 			n.Secret, n.PrivateKey = old.Secret, old.PrivateKey
 		}
+		n.Alias = old.Alias
 		l.Nodes[i] = n
 		return a.commit(l)
 	}
@@ -168,6 +216,7 @@ func (a *App) busy(p int) bool { return a.running[p] != nil || a.starting[p] }
 func (a *App) SaveRoute(old int, r Route) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	r.Alias = strings.TrimSpace(r.Alias)
 	if a.busy(old) || a.busy(r.Port) {
 		return errors.New("请先停止相关端口")
 	}

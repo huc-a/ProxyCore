@@ -278,7 +278,7 @@ func parseURI(raw string) (Node, error) {
 }
 
 func identity(n Node) Node {
-	n.Name, n.Source, n.SourceName = "", "", ""
+	n.Alias, n.Name, n.Source, n.SourceName = "", "", "", ""
 	n.Host = strings.ToLower(n.Host)
 	if n.residential() || n.Kind == "ssh" {
 		return Node{Kind: n.Kind, Host: n.Host, Port: n.Port, User: n.User, Secret: n.Secret, KeyAuth: n.KeyAuth}

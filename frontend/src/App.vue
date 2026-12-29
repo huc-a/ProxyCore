@@ -23,6 +23,7 @@ import {
   KeyRound,
   Copy,
   Pencil,
+  Tag,
   Trash2,
   ArrowRight,
   ShieldCheck,
@@ -133,18 +134,32 @@ const running = computed(() => state.value.Routes.filter((r) => r.Running))
 const connections = computed(() => running.value.reduce((sum, r) => sum + r.Active, 0))
 const match = (...v: (string | number)[]) =>
   v.join(' ').toLowerCase().includes(search.value.trim().toLowerCase())
+const nodeIndex = computed(() => new Map(state.value.Nodes.map((n) => [n.Name, n])))
+const node = (name: string) => nodeIndex.value.get(name)
+const displayName = (name: string) => node(name)?.Alias || name
 const ports = computed(() =>
-  state.value.Routes.filter((r) => match(r.Port, r.Entry, r.Exit, r.Check.IP, r.Check.Country)).sort(
-    (a, b) => a.Port - b.Port,
-  ),
+  state.value.Routes.filter((r) =>
+    match(
+      r.Port,
+      r.Alias,
+      r.Entry,
+      displayName(r.Entry),
+      r.Exit,
+      displayName(r.Exit),
+      r.Check.IP,
+      r.Check.Country,
+    ),
+  ).sort((a, b) => a.Port - b.Port),
 )
 const nodes = computed(() =>
   state.value.Nodes.filter(
-    (n) => residential(n) === (page.value === 2) && match(n.Name, n.Host, n.Kind, n.Port, n.Source),
+    (n) => residential(n) === (page.value === 2) && match(n.Name, n.Alias, n.Host, n.Kind, n.Port, n.Source),
   ),
 )
-const node = (name: string) => state.value.Nodes.find((n) => n.Name === name)
-const asOption = (n: NodeInfo) => ({ label: n.Name + ' · ' + n.Kind.toUpperCase(), value: n.Name })
+const asOption = (n: NodeInfo) => ({
+  label: (n.Alias ? n.Alias + ' · ' : '') + n.Name + ' · ' + n.Kind.toUpperCase(),
+  value: n.Name,
+})
 const entries = computed(() => state.value.Nodes.map(asOption)),
   exits = computed(() => state.value.Nodes.filter(residential).map(asOption))
 const sshKinds = [
@@ -158,7 +173,7 @@ const resKinds = ['socks5', 'http', 'https'].map((value) => ({ value, label: val
 const n = ref<NodeInfo>(blank()),
   edit = ref(false),
   accepted = ref(false)
-const r = ref<Route>({ Entry: '', Exit: '', Port: 12801, NoReconnect: false }),
+const r = ref<Route>({ Alias: '', Entry: '', Exit: '', Port: 12801, NoReconnect: false }),
   old = ref(0)
 const preview = ref<Preview | null>(null),
   base = ref(12801)
@@ -345,8 +360,8 @@ function addRoute(row?: LiveRoute, entry = '') {
   let p = 12801
   while (state.value.Routes.some((v) => v.Port === p)) p++
   r.value = row
-    ? { Port: row.Port, Entry: row.Entry, Exit: row.Exit, NoReconnect: row.NoReconnect }
-    : { Port: p, Entry: entry || state.value.Nodes[0]?.Name || '', Exit: '', NoReconnect: false }
+    ? { Alias: row.Alias, Port: row.Port, Entry: row.Entry, Exit: row.Exit, NoReconnect: row.NoReconnect }
+    : { Alias: '', Port: p, Entry: entry || state.value.Nodes[0]?.Name || '', Exit: '', NoReconnect: false }
   open('route')
 }
 async function run(job: () => Promise<unknown>, msg = '', dismiss = false) {
@@ -419,6 +434,35 @@ function startImport() {
   base.value = 12801
   preview.value = null
   open('import')
+}
+const names = ref({ port: 0, alias: '', nodes: [] as { key: string; label: string; alias: string }[] })
+function nameField(key: string) {
+  const item = node(key)
+  return {
+    key,
+    label: item && residential(item) ? '住宅代理别名' : '入口节点别名',
+    alias: item?.Alias || '',
+  }
+}
+function editNames(row: LiveRoute) {
+  names.value = {
+    port: row.Port,
+    alias: row.Alias,
+    nodes: [row.Entry, row.Exit].filter(Boolean).map(nameField),
+  }
+  open('names')
+}
+function editNodeAlias(key: string) {
+  names.value = { port: 0, alias: '', nodes: [nameField(key)] }
+  open('names')
+}
+function saveNames() {
+  const { port, alias, nodes } = names.value
+  run(
+    () => api.SaveNames(port, alias, Object.fromEntries(nodes.map((n) => [n.key, n.alias]))),
+    '名称已保存',
+    true,
+  )
 }
 function saveRoute() {
   run(
@@ -512,7 +556,7 @@ watch(page, () => (search.value = ''))
         <div class="bottom">
           <div class="safe"><ShieldCheck />仅本机访问</div>
           <code>127.0.0.1</code>
-          <div class="version">ProxyCore · v0.4.0</div>
+          <div class="version">ProxyCore · v0.4.1</div>
         </div>
       </aside>
       <main>
@@ -616,7 +660,7 @@ watch(page, () => (search.value = ''))
               v-model:value="search"
               clearable
               :placeholder="
-                page === 3 ? '搜索订阅名称或域名' : page ? '搜索名称、协议或地址' : '搜索端口、节点或 IP'
+                page === 3 ? '搜索订阅名称或域名' : page ? '搜索名称、协议或地址' : '搜索名称、端口或 IP'
               "
               style="width: 218px"
               size="small"
@@ -679,7 +723,7 @@ watch(page, () => (search.value = ''))
                     />本地端口
                   </div>
                 </th>
-                <th>转发路径</th>
+                <th>线路名称 / 转发路径</th>
                 <th>出口 IP / 地区</th>
                 <th title="代理连接、TLS 握手及检测请求总耗时">HTTPS 延迟</th>
                 <th>监听</th>
@@ -706,15 +750,34 @@ watch(page, () => (search.value = ''))
                   >
                 </td>
                 <td>
-                  <div class="chain">
-                    <span :title="row.Entry">{{ row.Entry }}</span><template v-if="row.Exit"
-                      ><ArrowRight /><span :title="row.Exit">{{ row.Exit }}</span></template
-                    >
-                  </div>
-                  <small
-                    >{{ node(row.Entry)?.Kind.toUpperCase()
-                    }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}</small
+                  <button
+                    class="route-label"
+                    :disabled="busy"
+                    :aria-label="'自定义名称 ' + row.Port"
+                    :title="
+                      '自定义名称 · ' +
+                      (row.Alias ? row.Alias + ' / ' : '') +
+                      row.Entry +
+                      (row.Exit ? ' → ' + row.Exit : '')
+                    "
+                    @click="editNames(row)"
                   >
+                    <span v-if="row.Alias" class="route-alias">{{ row.Alias }}</span>
+                    <span v-else class="chain"
+                      ><span>{{ displayName(row.Entry) }}</span
+                      ><template v-if="row.Exit"
+                        ><ArrowRight /><span>{{ displayName(row.Exit) }}</span></template
+                      ></span
+                    >
+                    <Tag />
+                  </button>
+                  <small class="path-detail" :title="row.Entry + (row.Exit ? ' → ' + row.Exit : '')">
+                    <span v-if="row.Alias"
+                      >{{ displayName(row.Entry) }}{{ row.Exit ? ' → ' + displayName(row.Exit) : '' }} ·
+                    </span>
+                    {{ node(row.Entry)?.Kind.toUpperCase()
+                    }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}
+                  </small>
                   <small v-if="row.RestartNeeded" class="check-error">订阅已更新，重启端口后生效</small>
                   <small v-if="row.SSHStatus" class="check-error" :title="row.SSHStatus">{{
                     row.SSHStatus
@@ -838,7 +901,8 @@ watch(page, () => (search.value = ''))
             <tbody>
               <tr v-for="item in nodes" :key="item.Name">
                 <td>
-                  <div class="name">{{ item.Name }}</div>
+                  <div class="name">{{ item.Alias || item.Name }}</div>
+                  <small v-if="item.Alias" class="name">{{ item.Name }}</small>
                   <small v-if="item.Source" class="name">订阅 · {{ item.Source }}</small>
                 </td>
                 <td>
@@ -861,6 +925,13 @@ watch(page, () => (search.value = ''))
                 <td>
                   <div class="inline">
                     <n-button text type="primary" @click="addRoute(undefined, item.Name)">建端口</n-button
+                    ><button
+                      title="自定义节点别名"
+                      :aria-label="'自定义别名 ' + item.Name"
+                      :disabled="busy"
+                      @click="editNodeAlias(item.Name)"
+                    >
+                      <Tag /></button
                     ><button v-if="!item.Source" title="编辑" @click="addNode(item.Kind, item)">
                       <Pencil /></button
                     ><n-popconfirm
@@ -882,7 +953,8 @@ watch(page, () => (search.value = ''))
     <n-modal :show="!!modal" :mask-closable="false" :close-on-esc="!busy" @update:show="close">
       <div class="dialog" :class="{ linkdialog: modal === 'node' && linkMode }">
         <div class="heading">
-          <h2>
+          <h2 v-if="modal === 'names'">{{ names.port ? '自定义名称 · ' + names.port : '自定义节点别名' }}</h2>
+          <h2 v-else>
             {{
               modal === 'remove'
                 ? '移除订阅'
@@ -907,6 +979,36 @@ watch(page, () => (search.value = ''))
           </h2>
           <button @click="close"><X /></button>
         </div>
+        <template v-if="modal === 'names'">
+          <label v-if="names.port"
+            >线路名称 · 仅此端口
+            <n-input
+              v-model:value="names.alias"
+              :maxlength="48"
+              clearable
+              placeholder="例如 工作浏览器"
+              :disabled="busy"
+              @keydown.enter.prevent="saveNames"
+            />
+          </label>
+          <div class="alias-fields">
+            <label v-for="field in names.nodes" :key="field.key">
+              <span>{{ field.label }}</span>
+              <small :title="field.key">原名 · {{ field.key }}</small>
+              <n-input
+                v-model:value="field.alias"
+                :maxlength="48"
+                clearable
+                placeholder="留空使用原名"
+                :disabled="busy"
+                @keydown.enter.prevent="saveNames"
+              />
+            </label>
+          </div>
+          <p class="alias-hint">
+            节点别名会同步显示在所有使用它的端口。清空名称即可恢复默认显示，保存时不会断开连接。
+          </p>
+        </template>
         <template v-if="modal === 'sub'">
           <label
             >订阅名称<n-input v-model:value="sub.name" :disabled="sub.edit || busy" placeholder="如 主线路"
@@ -1186,6 +1288,13 @@ watch(page, () => (search.value = ''))
         </template>
         <template v-if="modal === 'route'">
           <label
+            >线路名称（可选）<n-input
+              v-model:value="r.Alias"
+              :maxlength="48"
+              clearable
+              placeholder="留空显示节点名称"
+          /></label>
+          <label
             >本地端口 · 127.0.0.1<n-input-number v-model:value="r.Port" :min="1024" :max="65535"
           /></label>
           <label
@@ -1236,8 +1345,11 @@ watch(page, () => (search.value = ''))
         <div v-if="error" class="alert">{{ error }}</div>
         <div class="actions end">
           <n-button :disabled="busy" @click="close">取消</n-button>
+          <n-button v-if="modal === 'names'" type="primary" :loading="busy" @click="saveNames"
+            >保存名称</n-button
+          >
           <n-button
-            v-if="modal === 'sub'"
+            v-else-if="modal === 'sub'"
             type="primary"
             :disabled="!sub.name.trim() || (!sub.edit && !sub.url.trim())"
             :loading="busy"

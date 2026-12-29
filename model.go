@@ -7,11 +7,14 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
 
 type Node struct {
+	Alias                                           string
 	Name, Kind, Host, User, Secret, Fingerprint     string
 	Port                                            int
 	Network, SNI, Path, WSHost, ClientFP            string
@@ -25,6 +28,7 @@ type Node struct {
 	Source, SourceName                              string
 }
 type Route struct {
+	Alias       string
 	Port        int
 	Entry, Exit string
 	NoReconnect bool
@@ -112,9 +116,16 @@ func (n Node) validate() error {
 	return nil
 }
 
+func validAlias(s string) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= 48 && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
 func (l Library) validate() error {
 	names := map[string]bool{}
 	for _, n := range l.Nodes {
+		if !validAlias(n.Alias) {
+			return errors.New("节点别名最多 48 个字符，不能包含控制字符")
+		}
 		if names[n.Name] {
 			return errors.New("节点名称重复")
 		}
@@ -125,6 +136,9 @@ func (l Library) validate() error {
 	}
 	used := map[int]bool{}
 	for _, r := range l.Routes {
+		if !validAlias(r.Alias) {
+			return errors.New("线路名称最多 48 个字符，不能包含控制字符")
+		}
 		if r.Port < 1024 || r.Port > 65535 || used[r.Port] {
 			return fmt.Errorf("端口 %d 重复或超出 1024–65535", r.Port)
 		}

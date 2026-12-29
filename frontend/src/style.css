@@ -421,6 +421,52 @@ code {
   min-width: 0;
   max-width: 100%;
 }
+.route-label {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  text-align: left;
+  font-weight: 600;
+}
+.route-label > svg {
+  color: #7387a6;
+  width: 14px;
+  height: 14px;
+}
+.route-label:hover,
+.route-label:hover > svg {
+  color: #275fe5;
+}
+.route-label .chain {
+  min-width: 0;
+}
+.route-alias,
+.path-detail,
+.alias-fields small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.path-detail {
+  display: block;
+  max-width: 100%;
+}
+.alias-fields {
+  display: grid;
+  gap: 14px;
+}
+.alias-fields small {
+  font-size: 12px;
+  color: #637591;
+  font-weight: 400;
+}
+.alias-hint {
+  margin: 0;
+  font-size: 12px;
+}
 .routes .chain {
   font-size: 13px;
   font-weight: 550;

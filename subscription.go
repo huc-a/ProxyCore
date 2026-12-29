@@ -223,7 +223,7 @@ func fetchFeed(ctx context.Context, link string) (nodeFeed, error) {
 	if e != nil {
 		return nodeFeed{}, errors.New("订阅链接格式错误")
 	}
-	req.Header.Set("User-Agent", "ProxyCore/0.4.0")
+	req.Header.Set("User-Agent", "ProxyCore/0.4.1")
 	resp, e := client.Do(req)
 	if e != nil {
 		return nodeFeed{}, errors.New("订阅请求失败，请检查网络、证书或链接")
@@ -258,7 +258,7 @@ func (l *Library) mergeFeed(name string, f nodeFeed) string {
 	for _, n := range f.nodes {
 		n.Source, n.SourceName = name, n.Name
 		if prev, ok := old[n.SourceName]; ok {
-			n.Name = prev.Name
+			n.Name, n.Alias = prev.Name, prev.Alias
 			delete(old, n.SourceName)
 			if n != prev {
 				changed++

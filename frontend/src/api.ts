@@ -1,4 +1,5 @@
 export type NodeInfo = {
+  Alias: string
   Name: string
   Kind: string
   Host: string
@@ -25,7 +26,7 @@ export type NodeInfo = {
   MultiMode: boolean
   Source: string
 }
-export type Route = { Port: number; Entry: string; Exit: string; NoReconnect: boolean }
+export type Route = { Alias: string; Port: number; Entry: string; Exit: string; NoReconnect: boolean }
 export type LiveRoute = Route & {
   Running: boolean
   RestartNeeded: boolean
@@ -83,6 +84,7 @@ interface Backend {
   CancelChecks(): Promise<void>
   SaveNode(n: NodeInfo, edit: boolean): Promise<void>
   DeleteNode(name: string): Promise<void>
+  SaveNames(port: number, alias: string, nodes: Record<string, string>): Promise<void>
   SaveRoute(old: number, r: Route): Promise<void>
   DeleteRoute(port: number): Promise<void>
   Start(port: number): Promise<void>
@@ -99,6 +101,7 @@ declare global {
 }
 export const api = window.go.main.App
 export const blank = (): NodeInfo => ({
+  Alias: '',
   Name: '',
   Kind: 'ssh',
   Host: '',
