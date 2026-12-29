@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "skipLibCheck": true,
+    "lib": ["DOM", "ES2022"],
+    "types": ["vite/client"]
+  },
+  "include": ["src/**/*"]
+}

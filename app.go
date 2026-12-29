@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+)
+
+type App struct {
+	ctx               context.Context
+	mu                sync.Mutex
+	store             store
+	lib               Library
+	running           map[int]*listener
+	starting          map[int]bool
+	initError, closed bool
+	pending           *Library
+	checks            map[int]*checkJob
+	checkSlots        chan struct{}
+	workers           sync.WaitGroup
+}
+type RouteView struct {
+	Route
+	Running, Starting bool
+	Active, Failures  int64
+	Check             CheckResult
+	SSHStatus         string
+	Reconnects        int
+}
+type View struct {
+	Nodes  []Node
+	Routes []RouteView
+}
+
+func (a *App) ready() error {
+	if a.closed || a.initError {
+		return errors.New("本地数据无法读取，已阻止写入。请检查 Windows 帐户和数据库权限")
+	}
+	return nil
+}
+
+func (a *App) State() (View, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.ready(); err != nil {
+		return View{}, err
+	}
+	v := View{Nodes: []Node{}, Routes: []RouteView{}}
+	for _, n := range a.lib.Nodes {
+		n.Secret = ""
+		v.Nodes = append(v.Nodes, n)
+	}
+	for _, r := range a.lib.Routes {
+		x := RouteView{Route: r, Starting: a.starting[r.Port]}
+		if job := a.checks[r.Port]; job != nil {
+			x.Check = job.result
+		}
+		if l := a.running[r.Port]; l != nil {
+			if l.session != nil {
+				x.SSHStatus, x.Reconnects = l.session.state()
+			}
+			x.Running = true
+			x.Active = l.active.Load()
+			x.Failures = l.failures.Load()
+		}
+		v.Routes = append(v.Routes, x)
+	}
+	return v, nil
+}
+
+func (a *App) commit(l Library) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	if err := l.validate(); err != nil {
+		return err
+	}
+	if err := a.store.save(l); err != nil {
+		return err
+	}
+	for p, j := range a.checks {
+		if !slices.Contains(l.Routes, j.route) || l.node(j.route.Entry) != a.lib.node(j.route.Entry) || l.node(j.route.Exit) != a.lib.node(j.route.Exit) {
+			a.cancelCheck(p)
+		}
+	}
+	a.lib = l
+	a.pending = nil
+	return nil
+}
+
+func (a *App) SaveNode(n Node, edit bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	l := a.lib
+	l.Nodes = slices.Clone(l.Nodes)
+	if !edit {
+		l.Nodes = append(l.Nodes, n)
+		return a.commit(l)
+	}
+	for i, old := range l.Nodes {
+		if old.Name != n.Name {
+			continue
+		}
+		if n.Kind != old.Kind {
+			return errors.New("不能更改节点类型")
+		}
+		for _, r := range l.Routes {
+			if (r.Entry == n.Name || r.Exit == n.Name) && a.busy(r.Port) {
+				return errors.New("请先停止使用此节点的端口")
+			}
+		}
+		if n.Secret == "" {
+			if n.Host != old.Host || n.Port != old.Port || n.User != old.User || n.Fingerprint != old.Fingerprint || n.TLS != old.TLS || n.SNI != old.SNI || n.WSHost != old.WSHost {
+				if old.Secret != "" {
+					return errors.New("连接信息变更，请重新填写凭据")
+				}
+			}
+			n.Secret = old.Secret
+		}
+		l.Nodes[i] = n
+		return a.commit(l)
+	}
+	return errors.New("节点不存在")
+}
+
+func (a *App) DeleteNode(name string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range a.lib.Routes {
+		if r.Entry == name || r.Exit == name {
+			return errors.New("节点仍被端口引用，请先修改端口")
+		}
+	}
+	l := a.lib
+	l.Nodes = slices.DeleteFunc(slices.Clone(l.Nodes), func(n Node) bool { return n.Name == name })
+	return a.commit(l)
+}
+
+func (a *App) busy(p int) bool { return a.running[p] != nil || a.starting[p] }
+
+func (a *App) SaveRoute(old int, r Route) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.busy(old) || a.busy(r.Port) {
+		return errors.New("请先停止相关端口")
+	}
+	l := a.lib
+	l.Routes = slices.Clone(l.Routes)
+	if old == 0 {
+		l.Routes = append(l.Routes, r)
+	} else {
+		i := slices.IndexFunc(l.Routes, func(t Route) bool { return t.Port == old })
+		if i < 0 {
+			return errors.New("端口不存在")
+		}
+		l.Routes[i] = r
+	}
+	return a.commit(l)
+}
+
+func (a *App) DeleteRoute(p int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.busy(p) {
+		return errors.New("请先停止端口")
+	}
+	l := a.lib
+	l.Routes = slices.DeleteFunc(slices.Clone(l.Routes), func(r Route) bool { return r.Port == p })
+	return a.commit(l)
+}
+
+func (a *App) Start(p int) error {
+	a.mu.Lock()
+	if e := a.ready(); e != nil {
+		a.mu.Unlock()
+		return e
+	}
+	i := slices.IndexFunc(a.lib.Routes, func(r Route) bool { return r.Port == p })
+	if i < 0 || a.busy(p) {
+		a.mu.Unlock()
+		return errors.New("端口不存在或正在使用")
+	}
+	r := a.lib.Routes[i]
+	entry, exit := a.lib.node(r.Entry), a.lib.node(r.Exit)
+	if job := a.checks[p]; job != nil && job.result.Busy {
+		a.cancelCheck(p)
+	}
+	a.starting[p] = true
+	a.mu.Unlock()
+	l, e := listenRoute(a.ctx, p, entry, exit, !r.NoReconnect)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.starting, p)
+	if e != nil {
+		return e
+	}
+	if a.closed {
+		l.stop()
+		return errors.New("程序正在退出")
+	}
+	a.running[p] = l
+	return nil
+}
+
+func (a *App) Stop(p int) error {
+	a.mu.Lock()
+	if a.starting[p] {
+		a.mu.Unlock()
+		return errors.New("端口状态切换中")
+	}
+	l := a.running[p]
+	if l == nil {
+		a.mu.Unlock()
+		return nil
+	}
+	if job := a.checks[p]; job != nil && job.result.Busy {
+		a.cancelCheck(p)
+	}
+	delete(a.running, p)
+	a.starting[p] = true
+	a.mu.Unlock()
+	l.stop()
+	a.mu.Lock()
+	delete(a.starting, p)
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *App) shutdown() {
+	a.mu.Lock()
+	a.closed = true
+	for p := range a.checks {
+		a.cancelCheck(p)
+	}
+	all := a.running
+	a.running = map[int]*listener{}
+	a.mu.Unlock()
+	for _, l := range all {
+		l.stop()
+	}
+	a.workers.Wait()
+	if a.store.db != nil {
+		a.store.db.Close()
+	}
+}

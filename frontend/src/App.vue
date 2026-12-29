@@ -1,0 +1,958 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import {
+  NButton,
+  NInput,
+  NInputNumber,
+  NSelect,
+  NModal,
+  NSwitch,
+  NConfigProvider,
+  NCheckbox,
+  NPopconfirm,
+  zhCN,
+} from 'naive-ui'
+import {
+  Cable,
+  Network,
+  Layers3,
+  Waypoints,
+  Plus,
+  Upload,
+  KeyRound,
+  Copy,
+  Pencil,
+  Trash2,
+  ArrowRight,
+  ShieldCheck,
+  Search,
+  Activity,
+  Terminal,
+  PlugZap,
+  LockKeyhole,
+  Server,
+  Check,
+  X,
+  Square,
+  Play,
+  Link2,
+  Eye,
+  EyeOff,
+  ScanLine,
+  LoaderCircle,
+  RotateCw,
+  CircleStop,
+} from 'lucide-vue-next'
+import {
+  api,
+  blank,
+  residential,
+  type NodeInfo,
+  type LiveRoute,
+  type Route,
+  type Preview,
+  type LinkReport,
+  type Snapshot,
+} from './api'
+const theme = {
+  common: {
+    primaryColor: '#275FE5',
+    primaryColorHover: '#1C50CD',
+    primaryColorPressed: '#1642AC',
+    borderRadius: '8px',
+    fontFamily: '"Segoe UI","Microsoft YaHei UI",sans-serif',
+    heightMedium: '36px',
+  },
+}
+const page = ref(0),
+  search = ref(''),
+  modal = ref(''),
+  busy = ref(false),
+  loading = ref(true)
+const state = ref<Snapshot>({ Nodes: [], Routes: [] })
+const note = ref(''),
+  failure = ref(false),
+  error = ref(''),
+  fatal = ref('')
+const checked = ref<number[]>([])
+const batchError = ref<string[]>([])
+const work = ref('')
+const links = ref(''),
+  fallback = ref(''),
+  reveal = ref(false),
+  parsing = ref(false)
+const report = ref<LinkReport | null>(null)
+const oneSSH = computed(() => report.value?.Rows.length === 1 && report.value.Rows[0].VerifySSH)
+const linkMode = ref(false)
+let timer = 0,
+  toast = 0,
+  seq = 0
+function notify(s: string, bad = false) {
+  note.value = s
+  failure.value = bad
+  clearTimeout(toast)
+  toast = window.setTimeout(() => (note.value = ''), 4200)
+}
+async function refresh() {
+  const i = ++seq
+  try {
+    const data = await api.State()
+    if (i === seq) {
+      state.value = data
+      fatal.value = ''
+    }
+  } catch (e) {
+    fatal.value = String(e)
+  } finally {
+    loading.value = false
+  }
+}
+onMounted(() => {
+  refresh()
+  timer = window.setInterval(refresh, 1000)
+})
+onUnmounted(() => {
+  clearInterval(timer)
+  clearTimeout(toast)
+})
+const tabs = [
+  { name: '端口管理', icon: Cable },
+  { name: '入口节点', icon: Server },
+  { name: '住宅代理', icon: Layers3 },
+]
+const count = computed(() => [
+  state.value.Routes.length,
+  state.value.Nodes.filter((n) => !residential(n)).length,
+  state.value.Nodes.filter(residential).length,
+])
+const running = computed(() => state.value.Routes.filter((r) => r.Running))
+const connections = computed(() => running.value.reduce((sum, r) => sum + r.Active, 0))
+const match = (...v: (string | number)[]) =>
+  v.join(' ').toLowerCase().includes(search.value.trim().toLowerCase())
+const ports = computed(() =>
+  state.value.Routes.filter((r) => match(r.Port, r.Entry, r.Exit, r.Check.IP, r.Check.Country)).sort(
+    (a, b) => a.Port - b.Port,
+  ),
+)
+const nodes = computed(() =>
+  state.value.Nodes.filter(
+    (n) => residential(n) === (page.value === 2) && match(n.Name, n.Host, n.Kind, n.Port),
+  ),
+)
+const node = (name: string) => state.value.Nodes.find((n) => n.Name === name)
+const asOption = (n: NodeInfo) => ({ label: n.Name + ' · ' + n.Kind.toUpperCase(), value: n.Name })
+const entries = computed(() => state.value.Nodes.map(asOption)),
+  exits = computed(() => state.value.Nodes.filter(residential).map(asOption))
+const sshKinds = [
+  { value: 'ssh', label: 'SSH · 密码登录' },
+  { value: 'vless', label: 'VLESS' },
+  { value: 'trojan', label: 'Trojan' },
+]
+const resKinds = ['socks5', 'http', 'https'].map((value) => ({ value, label: value.toUpperCase() }))
+const n = ref<NodeInfo>(blank()),
+  edit = ref(false),
+  accepted = ref(false)
+const r = ref<Route>({ Entry: '', Exit: '', Port: 12801, NoReconnect: false }),
+  old = ref(0)
+const preview = ref<Preview | null>(null),
+  base = ref(12801)
+const isSSH = computed(() => n.value.Kind === 'ssh')
+function chooseMode(paste:boolean){
+ linkMode.value=paste
+ error.value=''
+}
+function resetLinks() {
+  links.value = ''
+  reveal.value = false
+  report.value = null
+  parsing.value = false
+}
+watch([links, fallback, linkMode, modal], ([text, kind, mode, current], _, invalidate) => {
+  report.value = null
+  parsing.value = false
+  if (current !== 'node' || !mode) return
+  error.value = ''
+  if (!text.trim()) return
+  parsing.value = true
+  let active = true
+  const id = setTimeout(async () => {
+    try {
+      const data = await api.PreviewLinks(text, kind)
+      if (active) report.value = data
+    } catch (e) {
+      if (active) error.value = String(e)
+    } finally {
+      if (active) parsing.value = false
+    }
+  }, 230)
+  invalidate(() => {
+    active = false
+    clearTimeout(id)
+  })
+})
+function importLinks() {
+  if (oneSSH.value) {
+    run(async () => {
+      n.value = await api.ReadSSHLink(links.value.trim())
+      accepted.value = false
+      linkMode.value = false
+      resetLinks()
+    })
+    return
+  }
+  run(
+    async () => {
+      const result = await api.ImportLinks(links.value, fallback.value)
+      page.value = fallback.value ? 2 : 1
+      search.value = ''
+      notify('已添加 ' + result.Added + ' 条，跳过 ' + result.Duplicates + ' 条重复配置')
+    },
+    '',
+    true,
+  )
+}
+function open(which: string) {
+  error.value = ''
+  modal.value = which
+}
+function close() {
+  if (busy.value) return
+  resetLinks()
+  if (modal.value === 'import' && preview.value) api.ConfirmImport(false).catch(() => {})
+  modal.value = ''
+  n.value = blank()
+  preview.value = null
+}
+function addNode(kind: string, item?: NodeInfo, manual = false) {
+  resetLinks()
+  fallback.value = kind === 'socks5' ? 'socks5' : ''
+  linkMode.value = !manual && !item
+  edit.value = !!item
+  n.value = item
+    ? { ...item }
+    : { ...blank(), Kind: kind, Port: kind === 'ssh' ? 22 : kind === 'socks5' ? 1080 : 443 }
+  accepted.value = !!item
+  open('node')
+}
+function changeType(kind: string) {
+  n.value = {
+    ...blank(),
+    Kind: kind,
+    Name: n.value.Name,
+    Host: n.value.Host,
+    Port: ({ ssh: 22, socks5: 1080, http: 8080 } as Record<string, number>)[kind] || 443,
+  }
+  accepted.value = false
+}
+function resetPin() {
+  n.value.Fingerprint = ''
+  accepted.value = false
+}
+function addRoute(row?: LiveRoute, entry = '') {
+  old.value = row?.Port || 0
+  let p = 12801
+  while (state.value.Routes.some((v) => v.Port === p)) p++
+  r.value = row
+    ? { Port: row.Port, Entry: row.Entry, Exit: row.Exit, NoReconnect: row.NoReconnect }
+    : { Port: p, Entry: entry || state.value.Nodes[0]?.Name || '', Exit: '', NoReconnect: false }
+  open('route')
+}
+async function run(job: () => Promise<unknown>, msg = '', dismiss = false) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await job()
+    if (dismiss) {
+      resetLinks()
+      modal.value = ''
+      n.value = blank()
+      preview.value = null
+    }
+    if (msg) notify(msg)
+    await refresh()
+  } catch (e) {
+    if (modal.value) error.value = String(e)
+    else notify(String(e), true)
+  } finally {
+    busy.value = false
+  }
+}
+async function fingerprint() {
+  const { Host, Port, User } = n.value
+  await run(async () => {
+    const fp = await api.SSHFingerprint(Host, Port, User)
+    if (n.value.Host === Host && n.value.Port === Port && n.value.User === User) {
+      n.value.Fingerprint = fp
+      accepted.value = false
+    }
+  })
+}
+async function saveNode() {
+  const form = { ...n.value }
+  form.Name = form.Name.trim() || form.Kind.toUpperCase() + ' · ' + form.Host + ':' + form.Port
+  if (isSSH.value && !accepted.value) {
+    error.value = '请获取指纹并核对后确认'
+    return
+  }
+  await run(
+    async () => {
+      await api.SaveNode(form, edit.value)
+      page.value = residential(form) ? 2 : 1
+    },
+    '节点已保存',
+    true,
+  )
+}
+function toggle(row: LiveRoute) {
+  run(
+    () => (row.Running ? api.Stop(row.Port) : api.Start(row.Port)),
+    row.Running ? '已停止监听' : '正在监听 127.0.0.1:' + row.Port,
+  )
+}
+const checking = computed(() => state.value.Routes.filter((t) => t.Check.Busy).length)
+const measured = computed(() => state.value.Routes.filter((t) => t.Check.IP).length)
+const regions = new Intl.DisplayNames(['zh-CN'], { type: 'region' })
+function region(code: string) {
+  return /^[A-Z]{2}$/.test(code) ? regions.of(code) || code : ''
+}
+function probe(port: number) {
+  run(() => api.Probe(port))
+}
+function startImport() {
+  base.value = 12801
+  preview.value = null
+  open('import')
+}
+function saveRoute() {
+  run(
+    async () => {
+      await api.SaveRoute(old.value, r.value)
+      page.value = 0
+      search.value = ''
+    },
+    '端口已保存，打开右侧开关即可启动',
+    true,
+  )
+}
+const selected = computed(() => ports.value.filter((row) => checked.value.includes(row.Port)))
+const targets = computed(() => (selected.value.length ? selected.value : ports.value))
+const allChecked = computed(() => ports.value.length > 0 && selected.value.length === ports.value.length)
+const scope = computed(() => (selected.value.length ? '所选' : search.value.trim() ? '筛选结果' : '全部'))
+const startable = computed(() => targets.value.filter((r) => !r.Running && !r.Starting))
+const stoppable = computed(() => targets.value.filter((r) => r.Running && !r.Starting))
+function selectAll(event: Event) {
+  checked.value = (event.target as HTMLInputElement).checked ? ports.value.map((r) => r.Port) : []
+}
+async function setListeners(start: boolean) {
+  if (busy.value) return
+  const tasks = (start ? startable : stoppable).value.map((t) => t.Port)
+  if (!tasks.length) return
+  const action = start ? '启动' : '停止'
+  busy.value = true
+  const errors: string[] = []
+  let finished = 0
+  let index = 0
+  work.value = action + '中 0/' + tasks.length
+  async function worker() {
+    while (index < tasks.length) {
+      const port = tasks[index++]
+      try {
+        if (start) await api.Start(port)
+        else await api.Stop(port)
+      } catch (e) {
+        errors.push(port + ' · ' + String(e))
+      }
+      work.value = action + '中 ' + ++finished + '/' + tasks.length
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(tasks.length, 3) }, worker))
+    await refresh()
+    batchError.value = errors
+    notify(
+      '已' +
+        action +
+        ' ' +
+        (finished - errors.length) +
+        ' 个端口' +
+        (errors.length ? '，失败 ' + errors.length + ' 个' : ''),
+      !!errors.length,
+    )
+  } finally {
+    busy.value = false
+    work.value = ''
+  }
+}
+watch([search, page], () => {
+  checked.value = []
+})
+watch(ports, (list) => {
+  const shown = new Set(list.map((t) => t.Port))
+  checked.value = checked.value.filter((p) => shown.has(p))
+})
+function copy(p: number) {
+  run(async () => {
+    if (!(await window.runtime.ClipboardSetText('127.0.0.1:' + p))) throw Error('复制失败')
+  }, '已复制本地地址')
+}
+watch(page, () => (search.value = ''))
+</script>
+
+<template>
+  <n-config-provider :theme-overrides="theme" :locale="zhCN">
+    <div class="shell">
+      <aside>
+        <div class="brand">
+          <img class="brandmark" src="/proxycore.svg" alt="" />
+          ProxyCore
+        </div>
+        <small>代理工作区</small>
+        <button v-for="(tab, i) in tabs" :key="i" :class="{ selected: page === i }" @click="page = i">
+          <component :is="tab.icon" />{{ tab.name }}<b>{{ count[i] }}</b>
+        </button>
+        <div class="sep"></div>
+        <button @click="startImport"><Upload />导入旧版配置</button>
+        <div class="bottom">
+          <div class="safe"><ShieldCheck />仅本机访问</div>
+          <code>127.0.0.1</code>
+          <div class="version">ProxyCore · v0.3.0</div>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <div>
+            <h1>{{ tabs[page].name }}</h1>
+            <p>
+              {{
+                [
+                  '管理本地 HTTP 和 SOCKS5 端口及转发路径',
+                  '管理 SSH、VLESS 和 Trojan 服务器',
+                  '配置可独立使用或接在入口后的代理',
+                ][page]
+              }}
+            </p>
+          </div>
+          <template v-if="page === 0 && count[0]">
+            <n-button :disabled="busy || !startable.length" @click="setListeners(true)"
+              ><Play :size="14" />{{ scope === '全部' ? '全部启动' : '启动' + scope }}</n-button
+            >
+            <n-button :disabled="busy || !stoppable.length" @click="setListeners(false)"
+              ><Square :size="14" />{{ scope === '全部' ? '全部停止' : '停止' + scope }}</n-button
+            >
+          </template>
+          <n-button
+            type="primary"
+            :disabled="!!fatal || busy"
+            @click="page === 0 && count[1] + count[2] ? addRoute() : addNode(page === 2 ? 'socks5' : 'ssh')"
+            ><Plus />{{
+              page === 0 && count[1] + count[2] ? '新建端口' : page === 2 ? '添加代理' : '添加节点'
+            }}</n-button
+          >
+        </header>
+        <div class="summary">
+          <div>
+            <i class="teal"><Activity /></i>
+            <section>
+              监听中<strong
+                >{{ running.length }} <em>/ {{ count[0] }}</em></strong
+              >
+            </section>
+          </div>
+          <div>
+            <i><Network /></i>
+            <section>
+              活跃连接<strong>{{ connections }}</strong>
+            </section>
+          </div>
+          <div>
+            <i class="purple"><Server /></i>
+            <section>
+              入口节点<strong>{{ count[1] }}</strong>
+            </section>
+          </div>
+          <div>
+            <i class="gold"><Layers3 /></i>
+            <section>
+              住宅代理<strong>{{ count[2] }}</strong>
+            </section>
+          </div>
+        </div>
+        <div v-if="fatal" class="alert">{{ fatal }}</div>
+        <article v-else>
+          <div class="tools">
+            <h2>{{ ['本地端口', '节点列表', '代理列表'][page] }}</h2>
+            <template v-if="page === 0 && count[0]">
+              <span v-if="work" class="meter">{{ work }}</span>
+              <button v-else-if="selected.length" class="selection" title="清除选择" @click="checked = []">
+                已选 {{ selected.length }} 个<X />
+              </button>
+              <span v-else class="meter" aria-live="polite">{{
+                checking ? checking + ' 条检测中' : measured ? measured + ' 条已测通' : ''
+              }}</span>
+              <n-button
+                v-if="checking"
+                size="small"
+                :disabled="busy"
+                @click="run(() => api.CancelChecks(), '已取消剩余检测')"
+                ><CircleStop />取消检测</n-button
+              >
+              <n-button
+                v-else
+                type="primary"
+                secondary
+                size="small"
+                :disabled="busy"
+                title="通过全部线路检测出口及 HTTPS 延迟，未启动的线路只临时连接"
+                @click="probe(0)"
+                ><ScanLine />检测全部</n-button
+              >
+            </template>
+            <n-input
+              v-model:value="search"
+              clearable
+              :placeholder="page ? '搜索名称、协议或地址' : '搜索端口、节点或 IP'"
+              style="width: 218px"
+              size="small"
+              ><template #prefix><Search :size="15" color="#8c96a6" /></template
+            ></n-input>
+          </div>
+          <div v-if="!page && batchError.length" class="batch-alert">
+            <button title="关闭" @click="batchError = []"><X /></button>
+            <div v-for="msg in batchError" :key="msg">{{ msg }}</div>
+          </div>
+          <div v-if="loading" class="empty">正在读取本地数据…</div>
+          <div v-else-if="page === 0 ? !ports.length : !nodes.length" class="empty">
+            <template v-if="search"
+              ><Search />
+              <h3>没有匹配项</h3>
+              <n-button @click="search = ''">清空搜索</n-button></template
+            >
+            <template v-else-if="!page && !state.Nodes.length">
+              <div class="diagram">
+                <i><Terminal /></i><span></span><i class="center"><Waypoints /></i><span></span
+                ><i><PlugZap /></i>
+              </div>
+              <h3>建立第一条代理连接</h3>
+              <p>添加 SSH 服务器或导入旧版配置，再为应用分配本地端口。</p>
+              <div class="actions">
+                <n-button type="primary" @click="addNode('ssh', undefined, true)"
+                  ><KeyRound />添加 SSH 节点</n-button
+                ><n-button @click="startImport"><Upload />导入旧版配置</n-button>
+              </div>
+            </template>
+            <template v-else
+              ><i><Cable /></i>
+              <h3>{{ ['还没有本地端口', '还没有入口节点', '还没有住宅代理'][page] }}</h3>
+              <n-button type="primary" @click="page ? addNode(page === 1 ? 'ssh' : 'socks5') : addRoute()"
+                ><Plus />{{ ['新建端口', '添加节点', '添加代理'][page] }}</n-button
+              ></template
+            >
+          </div>
+          <table v-else-if="page === 0" class="routes">
+            <thead>
+              <tr>
+                <th>
+                  <div class="port-head">
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前端口"
+                      :disabled="busy"
+                      :checked="allChecked"
+                      :indeterminate="selected.length > 0 && !allChecked"
+                      @change="selectAll"
+                    />本地端口
+                  </div>
+                </th>
+                <th>转发路径</th>
+                <th>出口 IP / 地区</th>
+                <th title="代理连接、TLS 握手及检测请求总耗时">HTTPS 延迟</th>
+                <th>监听</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in ports" :key="row.Port" :class="{ picked: checked.includes(row.Port) }">
+                <td>
+                  <div class="inline">
+                    <input
+                      type="checkbox"
+                      :aria-label="'选择端口 ' + row.Port"
+                      :disabled="busy"
+                      v-model="checked"
+                      :value="row.Port"
+                    />
+                    <span class="dot" :class="{ on: row.Running, offline: !!row.SSHStatus }"></span
+                    ><code>{{ row.Port }}</code
+                    ><button title="复制地址" @click="copy(row.Port)"><Copy /></button>
+                  </div>
+                  <small v-if="row.Running" class="stats" :title="'当前连接数 / 累计失败数'"
+                    >{{ row.Active }} 连接 · {{ row.Failures }} 失败</small
+                  >
+                </td>
+                <td>
+                  <div class="chain">
+                    <span :title="row.Entry">{{ row.Entry }}</span><template v-if="row.Exit"
+                      ><ArrowRight /><span :title="row.Exit">{{ row.Exit }}</span></template
+                    >
+                  </div>
+                  <small
+                    >{{ node(row.Entry)?.Kind.toUpperCase()
+                    }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}</small
+                  >
+                  <small v-if="row.SSHStatus" class="check-error" :title="row.SSHStatus">{{
+                    row.SSHStatus
+                  }}</small>
+                  <small v-else-if="row.Reconnects" class="recovered">已重连 {{ row.Reconnects }} 次</small>
+                  <small v-else-if="row.NoReconnect"> · 重连关</small>
+                </td>
+                <td class="exit-cell">
+                  <template v-if="row.Check.IP">
+                    <code :title="row.Check.IP">{{ row.Check.IP }}</code>
+                    <small :title="row.Check.Source"
+                      >{{ region(row.Check.Country) || row.Check.Source }} · {{ row.Check.At }}</small
+                    >
+                  </template>
+                  <div v-else-if="row.Check.Busy" class="testing">
+                    <LoaderCircle class="spin" />{{ row.Check.Message }}
+                  </div>
+                  <template v-else-if="row.Check.Message"
+                    ><div class="check-error" :title="row.Check.Message">{{ row.Check.Message }}</div>
+                    <small>{{ row.Check.At }}</small></template
+                  >
+                  <small v-else>尚未检测</small>
+                </td>
+                <td>
+                  <span
+                    v-if="row.Check.IP"
+                    class="delay"
+                    :class="{ slow: row.Check.Millis >= 3000 }"
+                    :title="'通过 ' + row.Check.Source + ' 的 HTTPS 请求总耗时'"
+                    >{{ row.Check.Millis }} ms</span
+                  >
+                  <em v-else>—</em>
+                </td>
+                <td :title="row.NoReconnect ? '自动重连关闭' : '自动重连开启'">
+                  <n-switch
+                    :aria-label="`监听端口 ${row.Port}`"
+                    :value="row.Running"
+                    :loading="row.Starting"
+                    :disabled="busy"
+                    @update:value="toggle(row)"
+                  />
+                </td>
+                <td>
+                  <div class="inline">
+                    <button
+                      class="check-btn"
+                      :aria-label="'检测端口 ' + row.Port"
+                      title="检测出口 IP 和延迟"
+                      :disabled="busy || row.Starting || row.Check.Busy"
+                      @click="probe(row.Port)"
+                    >
+                      <ScanLine />
+                    </button>
+                    <button title="编辑端口" :disabled="row.Running || busy" @click="addRoute(row)">
+                      <Pencil /></button
+                    ><n-popconfirm @positive-click="run(() => api.DeleteRoute(row.Port), '已删除端口')"
+                      ><template #trigger
+                        ><button title="删除" :disabled="row.Running || busy"><Trash2 /></button></template
+                      >删除端口 {{ row.Port }}？</n-popconfirm
+                    >
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <table v-else>
+            <thead>
+              <tr>
+                <th>名称</th>
+                <th>协议</th>
+                <th>服务器</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in nodes" :key="item.Name">
+                <td>
+                  <div class="name">{{ item.Name }}</div>
+                </td>
+                <td>
+                  <span class="tag">{{ item.Kind.toUpperCase() }}</span>
+                </td>
+                <td>
+                  <div class="name">
+                    <code>{{ item.Host }}:{{ item.Port }}</code>
+                  </div>
+                </td>
+                <td>
+                  <div class="inline">
+                    <n-button text type="primary" @click="addRoute(undefined, item.Name)">建端口</n-button
+                    ><button title="编辑" @click="addNode(item.Kind, item)"><Pencil /></button
+                    ><n-popconfirm @positive-click="run(() => api.DeleteNode(item.Name), '已删除节点')"
+                      ><template #trigger
+                        ><button title="删除"><Trash2 /></button></template
+                      >确认删除此节点？</n-popconfirm
+                    >
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </article>
+        <footer><LockKeyhole />配置由当前 Windows 帐户加密保存<span>TCP · 关闭窗口后停止转发</span></footer>
+      </main>
+    </div>
+    <n-modal :show="!!modal" :mask-closable="false" :close-on-esc="!busy" @update:show="close">
+      <div class="dialog" :class="{ linkdialog: modal === 'node' && linkMode }">
+        <div class="heading">
+          <h2>
+            {{
+              modal === 'import'
+                ? '导入旧版配置'
+                : modal === 'route'
+                  ? old
+                    ? '编辑端口'
+                    : '新建端口'
+                  : edit
+                    ? residential(n)
+                      ? '编辑住宅代理'
+                      : '编辑节点'
+                    : residential(n)
+                      ? '添加住宅代理'
+                      : '添加节点'
+            }}
+          </h2>
+          <button @click="close"><X /></button>
+        </div>
+        <div v-if="modal === 'node' && !edit" class="method">
+          <button
+            :disabled="busy"
+            :class="{ current: linkMode }"
+            @click="chooseMode(true)"
+          >
+            <Link2 />粘贴链接
+          </button>
+          <button
+            :disabled="busy"
+            :class="{ current: !linkMode }"
+            @click="chooseMode(false)"
+          >
+            <Pencil />手动填写
+          </button>
+        </div>
+        <template v-if="modal === 'node' && linkMode">
+          <div>
+            <div class="link-head">
+              <b>{{ fallback ? '住宅代理地址' : '节点链接' }} · 每行一条</b
+              ><button @click="reveal = !reveal">
+                <component :is="reveal ? EyeOff : Eye" />{{ reveal ? '隐藏' : '显示' }}内容
+              </button>
+            </div>
+            <textarea
+              v-model="links"
+              :disabled="busy"
+              aria-label="粘贴代理链接"
+              class="linktext"
+              :class="{ concealed: !reveal }"
+              spellcheck="false"
+              autocomplete="off"
+              :placeholder="
+                fallback ? '粘贴 SOCKS5、HTTP 或 HTTPS 代理地址' : '粘贴 vless://、trojan:// 或 ssh:// 链接'
+              "
+            ></textarea>
+            <p v-if="fallback">支持 用户名:密码@地址:端口、地址:端口:用户名:密码、地址:端口</p>
+            <p v-else>自动识别名称、服务器、TLS 和 WebSocket 参数。SSH 需单独核对主机指纹。</p>
+          </div>
+          <div v-if="fallback" class="link-head">
+            <span>无协议前缀时使用</span
+            ><n-select style="width: 146px" :options="resKinds" v-model:value="fallback" :disabled="busy" />
+          </div>
+          <div v-if="parsing" class="meter">正在识别…</div>
+          <div v-else-if="report" class="link-preview">
+            <div v-if="!oneSSH" class="totals">
+              可添加 {{ report.Added }} 条　重复 {{ report.Duplicates }} 条　待修正 {{ report.Invalid }} 条
+            </div>
+            <div class="parsed" v-for="item in report.Rows" :key="item.Line">
+              <span class="index">{{ item.Line }}</span>
+              <div>
+                <b>{{ item.Name || '无法识别' }}</b>
+                <div v-if="item.Kind" class="detail">
+                  {{ item.Kind.toUpperCase() }} · {{ item.Address }} {{ item.Transport }}
+                </div>
+                <small v-if="item.Problem && !oneSSH" class="badlink">{{ item.Problem }}</small>
+                <small v-if="item.Ports.length">已关联端口 {{ item.Ports.join('、') }}</small>
+              </div>
+              <span class="result" :class="{ warn: item.Duplicate || (item.Problem && !oneSSH) }">{{
+                item.Duplicate ? '重复，已跳过' : oneSSH ? '需核对' : item.Problem ? '待修正' : '可添加'
+              }}</span>
+            </div>
+          </div>
+        </template>
+        <template v-else-if="modal === 'node'">
+          <div class="fields">
+            <label
+              >节点名称<n-input
+                v-model:value="n.Name"
+                :disabled="edit"
+                placeholder="可选，默认用协议和地址" /></label
+            ><label
+              >类型<n-select
+                :value="n.Kind"
+                :disabled="edit"
+                :options="residential(n) ? resKinds : sshKinds"
+                @update:value="changeType"
+            /></label>
+          </div>
+          <div class="fields address">
+            <label
+              >服务器 IP 或域名<n-input
+                v-model:value="n.Host"
+                placeholder="server.example.com"
+                @update:value="resetPin" /></label
+            ><label
+              >端口<n-input-number
+                v-model:value="n.Port"
+                :min="1"
+                :max="65535"
+                :show-button="false"
+                @update:value="resetPin"
+            /></label>
+          </div>
+          <div class="fields" :class="{ single: !isSSH && !residential(n) }">
+            <label v-if="isSSH || residential(n)"
+              >用户名<n-input
+                v-model:value="n.User"
+                :placeholder="isSSH ? 'SSH 登录用户' : '可选'"
+                @update:value="resetPin"
+            /></label>
+            <label
+              >{{ n.Kind === 'vless' ? 'UUID' : '密码'
+              }}<n-input
+                v-model:value="n.Secret"
+                type="password"
+                show-password-on="click"
+                :input-props="{ autocomplete: 'new-password' }"
+                :placeholder="edit ? '留空保留现有凭据' : residential(n) ? '可选' : '请输入凭据'"
+            /></label>
+          </div>
+          <div v-if="isSSH" class="pin">
+            <div class="heading">
+              <b><ShieldCheck />SSH 主机指纹</b
+              ><n-button size="small" :loading="busy" @click="fingerprint">{{
+                n.Fingerprint ? '重新获取' : '获取指纹'
+              }}</n-button>
+            </div>
+            <p>获取指纹时不会发送密码。请与服务器控制台或管理员提供的指纹核对。</p>
+            <template v-if="n.Fingerprint"
+              ><code>{{ n.Fingerprint }}</code
+              ><n-checkbox v-model:checked="accepted">我已核对并信任该主机指纹</n-checkbox></template
+            >
+          </div>
+          <template v-else-if="!residential(n)">
+            <div class="fields">
+              <label
+                >传输方式<n-select
+                  v-model:value="n.Network"
+                  :options="[
+                    { label: 'WebSocket', value: 'ws' },
+                    { label: 'TCP', value: 'tcp' },
+                  ]" /></label
+              ><label>安全连接<n-checkbox v-model:checked="n.TLS">启用 TLS 并校验证书</n-checkbox></label>
+            </div>
+            <div v-if="n.Network === 'ws'" class="fields">
+              <label>WebSocket Host<n-input v-model:value="n.WSHost" placeholder="默认服务器地址" /></label
+              ><label>路径<n-input v-model:value="n.Path" placeholder="/" /></label>
+            </div>
+            <label v-if="n.TLS"
+              >TLS 服务器名称（SNI）<n-input v-model:value="n.SNI" placeholder="默认服务器地址"
+            /></label>
+          </template>
+        </template>
+        <template v-if="modal === 'route'">
+          <label
+            >本地端口 · 127.0.0.1<n-input-number v-model:value="r.Port" :min="1024" :max="65535"
+          /></label>
+          <label
+            >入口节点或独立代理<n-select
+              filterable
+              v-model:value="r.Entry"
+              :options="entries"
+              @update:value="r.Exit = ''"
+          /></label>
+          <label v-if="node(r.Entry) && !residential(node(r.Entry)!)"
+            >住宅出口<n-select
+              filterable
+              v-model:value="r.Exit"
+              :options="[{ label: '仅使用入口节点', value: '' }, ...exits]"
+          /></label>
+          <div class="pin">
+            <div class="heading">
+              <b><RotateCw />自动重连</b
+              ><n-switch
+                aria-label="自动重连"
+                :value="!r.NoReconnect"
+                @update:value="(v) => (r.NoReconnect = !v)"
+              />
+            </div>
+            <p>
+              SSH
+              会话断开后自动恢复。其他线路按请求连接，建连遇到网络错误时重试。已监听的端口检测失败时最多复测 3
+              次。
+            </p>
+          </div>
+        </template>
+        <template v-if="modal === 'import'">
+          <p>
+            选择原工具目录下的 tool-data.json。只读原文件，按旧列表顺序连续分配本地端口，导入后保持停止状态。
+          </p>
+          <label
+            >起始端口<n-input-number v-model:value="base" :disabled="!!preview" :min="1024" :max="65535"
+          /></label>
+          <div v-if="preview" class="pin">
+            将添加 {{ preview.Nodes }} 个节点及代理、{{ preview.Routes }} 个端口
+            <p>{{ preview.Ports?.join('  ·  ') }}</p>
+            <p v-if="preview.Strict" class="warning">
+              {{ preview.Strict }} 个节点原先跳过证书检查。新版将校验证书，部分节点可能连接失败。
+            </p>
+          </div>
+          <p>仅导入常用 TCP / WS 连接参数及组合关系。不会迁移 UDP、TFO、分流规则和自定义 DNS。</p>
+        </template>
+        <div v-if="error" class="alert">{{ error }}</div>
+        <div class="actions end">
+          <n-button :disabled="busy" @click="close">取消</n-button>
+          <n-button
+            v-if="modal === 'import'"
+            type="primary"
+            :loading="busy"
+            @click="
+              preview
+                ? run(() => api.ConfirmImport(true), '已导入配置', true)
+                : run(async () => {
+                    preview = await api.PreviewImport(base)
+                  })
+            "
+            >{{ preview ? '确认导入' : '选择文件' }}</n-button
+          >
+          <n-button
+            v-else-if="modal === 'node' && linkMode"
+            type="primary"
+            :loading="busy"
+            :disabled="parsing || !report || (!oneSSH && (!report.Added || !!report.Invalid))"
+            @click="importLinks"
+            >{{
+              oneSSH ? '核对 SSH 指纹' : report?.Added ? '确认添加 ' + report.Added + ' 条' : '确认添加'
+            }}</n-button
+          >
+          <n-button v-else type="primary" :loading="busy" @click="modal === 'node' ? saveNode() : saveRoute()"
+            >保存{{ modal === 'node' ? '节点' : '端口' }}</n-button
+          >
+        </div>
+      </div>
+    </n-modal>
+    <div class="toast" v-if="note" :class="{ bad: failure }">
+      <X v-if="failure" /><Check v-else />{{ note }}
+    </div>
+  </n-config-provider>
+</template>

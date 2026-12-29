@@ -1,0 +1,198 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Only in-memory results are sent to the desktop. Do not retain IP history.
+type CheckResult struct {
+	Busy                             bool
+	IP, Country, Source, At, Message string
+	Millis                           int64
+}
+type checkJob struct {
+	route  Route
+	cancel context.CancelFunc
+	result CheckResult
+}
+
+func (a *App) cancelCheck(p int) {
+	if j := a.checks[p]; j != nil {
+		j.cancel()
+		delete(a.checks, p)
+	}
+}
+func (a *App) CancelChecks() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for p, j := range a.checks {
+		if j.result.Busy {
+			a.cancelCheck(p)
+		}
+	}
+}
+
+// A zero port means all routes. A stopped route gets its own ephemeral
+// loopback listener, never a connection to another process on the saved port.
+func (a *App) Probe(port int) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.ready(); err != nil {
+		return 0, err
+	}
+	if a.checks == nil {
+		a.checks = map[int]*checkJob{}
+		a.checkSlots = make(chan struct{}, 3)
+	}
+	count := 0
+	for _, r := range a.lib.Routes {
+		if (port != 0 && port != r.Port) || a.starting[r.Port] {
+			continue
+		}
+		if j := a.checks[r.Port]; j != nil && j.result.Busy {
+			continue
+		}
+		ctx, cancel := context.WithCancel(a.ctx)
+		j := &checkJob{route: r, cancel: cancel, result: CheckResult{Busy: true, Message: "排队中"}}
+		a.checks[r.Port] = j
+		a.workers.Add(1)
+		go a.runCheck(ctx, j, a.running[r.Port], a.lib.node(r.Entry), a.lib.node(r.Exit))
+		count++
+	}
+	if count == 0 {
+		return 0, errors.New("没有可检测的端口，或正在检测中")
+	}
+	return count, nil
+}
+
+// Publish only if the route hasn't been replaced, stopped or cancelled.
+func (a *App) publish(j *checkJob, result CheckResult) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.checks[j.route.Port] != j {
+		return false
+	}
+	j.result = result
+	return true
+}
+
+func (a *App) runCheck(ctx context.Context, j *checkJob, l *listener, entry, exit Node) {
+	defer a.workers.Done()
+	defer j.cancel()
+	retries := []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
+	for attempt := 0; ; attempt++ {
+		select {
+		case a.checkSlots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		msg := "检测中"
+		if attempt > 0 {
+			msg = fmt.Sprintf("重试 %d/3", attempt)
+		}
+		if !a.publish(j, CheckResult{Busy: true, Message: msg}) {
+			<-a.checkSlots
+			return
+		}
+		result := probeRoute(ctx, l, entry, exit)
+		<-a.checkSlots
+		if ctx.Err() != nil {
+			return
+		}
+		result.At = time.Now().Format("15:04:05")
+		if result.IP != "" || l == nil || j.route.NoReconnect || attempt == len(retries) {
+			a.publish(j, result)
+			return
+		}
+		if l.session != nil {
+			status, _ := l.session.state()
+			if status != "" && status != "SSH 重连中" {
+				a.publish(j, result)
+				return
+			}
+		}
+		delay := retries[attempt]
+		result.Busy = true
+		result.Message = fmt.Sprintf("%s · %ds 后重试", result.Message, int(delay.Seconds()))
+		if !a.publish(j, result) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+func probeRoute(ctx context.Context, l *listener, entry, exit Node) CheckResult {
+	if l == nil {
+		tmp, err := listenRoute(ctx, 0, entry, exit, false)
+		if err != nil {
+			return CheckResult{Message: err.Error()}
+		}
+		defer tmp.stop()
+		l = tmp
+	}
+	return probeHTTP(ctx, l.Addr().String(), []string{"https://ipinfo.io/json", "https://api.ipify.org?format=json"})
+}
+
+func probeHTTP(ctx context.Context, addr string, targets []string) CheckResult {
+	// Explicit SOCKS5h, no environment proxy or direct fallback. A new
+	// connection per attempt includes TCP, proxy and target TLS handshakes.
+	var result CheckResult
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		tr := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "socks5h", Host: addr}), DisableKeepAlives: true, MaxResponseHeaderBytes: 32768}
+		client := http.Client{Transport: tr, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+		if err != nil {
+			continue
+		}
+		start := time.Now()
+		res, err := client.Do(req)
+		if err != nil {
+			result.Message = "连接失败"
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				result.Message = "检测超时"
+			}
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, 8193))
+		elapsed := time.Since(start)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			result.Message = fmt.Sprintf("检测服务 HTTP %d", res.StatusCode)
+			continue
+		}
+		var body struct{ IP, Country string }
+		if err != nil || len(data) > 8192 || json.Unmarshal(data, &body) != nil {
+			result.Message = "检测响应无效"
+			continue
+		}
+		ip, err := netip.ParseAddr(strings.TrimSpace(body.IP))
+		if err != nil || !ip.IsGlobalUnicast() || ip.Unmap().IsPrivate() || ip.Zone() != "" {
+			result.Message = "出口 IP 无效"
+			continue
+		}
+		country := strings.ToUpper(body.Country)
+		if len(country) != 2 || strings.Trim(country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+			country = ""
+		}
+		return CheckResult{IP: ip.Unmap().String(), Country: country, Source: req.URL.Hostname(), Millis: max(1, elapsed.Milliseconds())}
+	}
+	return result
+}
