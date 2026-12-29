@@ -12,10 +12,17 @@ import (
 )
 
 type Node struct {
-	Name, Kind, Host, User, Secret, Fingerprint string
-	Port                                        int
-	Network, SNI, Path, WSHost, ClientFP        string
-	TLS                                         bool
+	Name, Kind, Host, User, Secret, Fingerprint     string
+	Port                                            int
+	Network, SNI, Path, WSHost, ClientFP            string
+	TLS                                             bool
+	KeyAuth                                         bool
+	PrivateKey                                      string `json:",omitempty"`
+	Passphrase                                      string `json:",omitempty"`
+	Cipher, Flow, PublicKey, ShortID, SpiderX, ALPN string
+	ServiceName, Authority                          string
+	MultiMode                                       bool
+	Source, SourceName                              string
 }
 type Route struct {
 	Port        int
@@ -23,8 +30,9 @@ type Route struct {
 	NoReconnect bool
 }
 type Library struct {
-	Nodes  []Node
-	Routes []Route
+	Nodes         []Node
+	Routes        []Route
+	Subscriptions []Subscription
 }
 
 func (n Node) addr() string { return net.JoinHostPort(n.Host, strconv.Itoa(n.Port)) }
@@ -67,10 +75,13 @@ func (n Node) validate() error {
 	if !validHost(n.Host) || n.Port < 1 || n.Port > 65535 {
 		return errors.New("请检查服务器 IP、域名和端口")
 	}
+	if n.Passphrase != "" || n.KeyAuth != (n.PrivateKey != "") || n.KeyAuth && n.Kind != "ssh" {
+		return errors.New("请检查私钥登录方式")
+	}
 	switch n.Kind {
 	case "ssh":
-		if n.User == "" || n.Secret == "" {
-			return errors.New("SSH 用户名和密码不能为空")
+		if n.User == "" || (n.KeyAuth && (n.PrivateKey == "" || n.Secret != "")) || (!n.KeyAuth && n.Secret == "") {
+			return errors.New("请填写 SSH 用户名和密码或私钥")
 		}
 		b, e := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(n.Fingerprint, "SHA256:"))
 		if !strings.HasPrefix(n.Fingerprint, "SHA256:") || e != nil || len(b) != 32 {
@@ -80,16 +91,16 @@ func (n Node) validate() error {
 		if n.User == "" && n.Secret != "" || n.Kind == "socks5" && (len(n.User) > 255 || len(n.Secret) > 255 || n.User != "" && n.Secret == "") {
 			return errors.New("代理账号或密码不符合协议要求")
 		}
-	case "trojan", "vless":
-		if n.Network != "ws" && n.Network != "tcp" {
-			return errors.New("仅支持 TCP 和 WebSocket 传输")
+	case "trojan", "vless", "vmess", "shadowsocks":
+		if err := n.validateTransport(); err != nil {
+			return err
 		}
 		if n.Secret == "" {
 			return errors.New("请填写节点凭据")
 		}
-		if n.Kind == "vless" {
+		if n.Kind == "vless" || n.Kind == "vmess" {
 			if _, e := uuid.Parse(n.Secret); e != nil {
-				return errors.New("VLESS UUID 无效")
+				return errors.New("节点 UUID 无效")
 			}
 		}
 		if n.SNI != "" && !validHost(n.SNI) || strings.ContainsAny(n.Path+n.WSHost, "\r\n") {

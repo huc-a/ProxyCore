@@ -16,6 +16,7 @@ import (
 )
 
 type listener struct {
+	entry Node
 	net.Listener
 	upstream
 	ctx              context.Context
@@ -39,7 +40,7 @@ func listenRoute(ctx context.Context, port int, entry, exit Node, auto bool) (*l
 		ln.Close()
 		return nil, err
 	}
-	l := &listener{Listener: ln, upstream: u, ctx: child, cancel: cancel}
+	l := &listener{entry: entry, Listener: ln, upstream: u, ctx: child, cancel: cancel}
 	l.wg.Add(1)
 	go l.accept()
 	return l, nil

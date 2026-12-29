@@ -1,6 +1,6 @@
-# ProxyCore 0.3.0
+# ProxyCore 0.4.0
 
-Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScript、Naive UI。Go 程序负责本机监听、端口与节点管理、代理组合和连接转发。SSH 使用 golang.org/x/crypto/ssh，VLESS 和 Trojan 使用嵌入的 Xray-core。程序不调用 mihomo.exe、xray.exe 或系统 ssh 命令。
+Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScript、Naive UI。Go 程序负责本机监听、端口与节点管理、代理组合和连接转发。SSH 使用 golang.org/x/crypto/ssh，VLESS、Trojan、VMess 和 Shadowsocks 使用嵌入的 Xray-core。程序不调用 mihomo.exe、xray.exe 或系统 ssh 命令。
 
 ## 快速开始
 
@@ -10,10 +10,21 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 
 在「入口节点 → 添加节点」或「住宅代理 → 添加代理」中粘贴地址，每行一条。程序在本机识别格式，预览名称、协议、地址和重复项。核对后点击「确认添加」。已保存的相同连接会跳过并列出关联端口，名称相同但连接不同的条目会自动编号。有错误时按行号修正，再整批保存。新条目可在列表右侧点击「建端口」。
 
-- 入口支持 `vless://`、`trojan://` 的 TCP 和 WebSocket 链接。自动读取 UUID 或密码、名称、TLS、SNI、客户端指纹、Host 和路径。Reality、Vision、gRPC 等暂未实现的组合会提示修正。
+- `vless://`、`trojan://` 和 `vmess://` 支持 TCP、WebSocket、gRPC 和 HTTPUpgrade。gRPC 可设置服务名、Authority 和 Multi 模式。VMess 支持常见的 Base64 JSON 分享格式，仅接受 AEAD（alterId 为 0）。
+- VLESS 和 Trojan 可选 REALITY（TCP 或 gRPC）。请提供 SNI、指纹、公钥和服务端要求的短 ID。VLESS 的 XTLS Vision 仅用于 TCP 加 TLS 或 REALITY。暂不支持 XHTTP、VLESS Encryption 和跳过证书校验。
+- `ss://` 支持 SIP002、旧版 Base64、原生 TCP 上的 AES-GCM、ChaCha20-Poly1305 和 Shadowsocks 2022。暂不支持插件或 UDP。
 - `ssh://用户名:密码@服务器:22` 请单独粘贴并确认指纹，也可以切换「手动填写」。
 - 住宅代理支持 `socks5://`、`socks5h://`、`socks://`、`http://`、`https://`。标准写法为 `协议://用户名:密码@地址:端口#名称`。账号密码中的特殊字符应按 URL 规则编码，例如 `#` 写成 `%23`。
 - 无协议时可以粘贴 `地址:端口`、`地址:端口:用户名:密码` 或 `用户名:密码@地址:端口`。默认按 SOCKS5 处理，也可以在下拉框中选择 HTTP 或 HTTPS。IPv6 地址使用方括号。
+
+### 订阅与自动更新
+
+在「订阅管理 → 添加订阅」填写名称和 HTTPS 链接，也可以在「入口节点 → 添加节点」直接粘贴单条 HTTPS 链接。程序会访问订阅服务器，请仅使用信任的来源。支持逐行链接、Base64 编码的链接列表和常见 Clash YAML 的 `proxies` 列表，导入其中的 VLESS、Trojan、VMess 和 Shadowsocks 节点。单次最多 4 MB、2000 项，不导入订阅中的规则、脚本或 DNS 设置。
+
+- 默认每 24 小时更新，可改为仅手动或 1、6、12、24、72、168 小时。程序启动时检查到期订阅，运行期间每分钟检查一次。自动更新失败约 15 分钟后重试，退出程序后不会后台下载。
+- 点订阅的节点数量可查看对应入口。订阅按来源和节点名更新，重名项自动编号。手动添加的节点不受影响。端口正在监听时继续使用原线路，提示更新后请手动停止、启动该端口。
+- 下载失败或没有可用节点时保留原配置。部分条目无法识别时跳过并保留旧节点。完整更新时清理已下架且未被引用的节点。移除订阅默认保留所有节点，也可只保留已绑定端口的节点。保留项转为手动管理。
+- 订阅地址随本机配置加密保存，列表仅展示域名。编辑时地址留空会沿用原链接。
 
 ### 批量启动和停止
 
@@ -21,13 +32,13 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 
 ### 通过 SSH 访问网络
 
-1. 点击「添加 SSH 节点」，或在添加节点时选择「手动填写」，填写服务器 IP 或域名、用户名和密码，端口默认 22。名称可留空。
+1. 点击「添加 SSH 节点」，或在添加节点时选择「手动填写」，填写服务器 IP 或域名、用户名，端口默认 22。选择密码登录，或选择「SSH 私钥」读取文件或粘贴内容。支持常用 OpenSSH / PEM 格式，文件不超过 64 KB，加密私钥需输入解锁口令。
 2. 点击「获取指纹」。此操作只获取主机公钥的 SHA256 指纹，不发送登录密码。请与可信控制台或管理员提供的同一主机密钥指纹核对。确认一致后勾选并保存。
 3. 在节点行点击「建端口」。保留「仅使用入口节点」即可使用 SSH 服务器出口。也可以先在「住宅代理」中添加一个 SOCKS5、HTTP 或 HTTPS 代理，再把它选为第二跳。
-4. 保存并在「端口管理」中打开监听。启动时会核对主机密钥并登录。服务器需要允许密码认证和到目标地址的 TCP 转发。
+4. 保存并在「端口管理」中打开监听。启动时会核对主机密钥并登录。服务器需要允许所选认证方式和到目标地址的 TCP 转发。
 5. 将使用代理的应用指向本机地址，例如 `127.0.0.1:12801`。支持 SOCKS5 CONNECT、HTTP CONNECT 和普通 HTTP 代理请求。程序不更改 Windows 系统代理。
 
-每个 SSH 端口复用一条 SSH 会话，不打开 shell。服务器指纹变化时会中止登录。尚未实现密钥登录、交互式二次验证或 UDP 转发。
+每个 SSH 端口复用一条 SSH 会话，不打开 shell。服务器指纹变化时会中止登录。程序将解锁后的私钥随配置用 Windows DPAPI 加密保存，不保存解锁口令。不支持交互式二次验证或 UDP 转发。
 
 ### 出口 IP 和延迟
 
@@ -39,8 +50,8 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 
 每个端口默认开启，可先停止端口，再点击编辑关闭。配置库升级不改变现有节点和端口映射。
 
-- 已登录的 SSH 会话每 30 秒发送一次保活请求，10 秒收不到应答或会话已断开时，按 1、2、4、8、16、32 秒间隔尝试恢复，此后每次最多等待 32 秒。重新核验主机指纹，指纹变化或密码认证失败会停止重连。首次启动登录失败时需人工核对并再启动。
-- HTTP、SOCKS5、VLESS 和 Trojan 按请求建立新连接。拨号阶段返回非超时的网络拨号错误时，等待 350 毫秒后再拨一次。已转发的请求不会重放，断开的原连接需要应用自行发起新请求。不会自动改换入口或住宅出口。
+- 已登录的 SSH 会话每 30 秒发送一次保活请求，10 秒收不到应答或会话已断开时，按 1、2、4、8、16、32 秒间隔尝试恢复，此后每次最多等待 32 秒。重新核验主机指纹，指纹变化或认证失败会停止重连。首次启动登录失败时需人工核对并再启动。
+- HTTP、SOCKS5、VLESS、Trojan、VMess 和 Shadowsocks 按请求建立新连接。拨号阶段返回非超时的网络拨号错误时，等待 350 毫秒后再拨一次。已转发的请求不会重放，断开的原连接需要应用自行发起新请求。不会自动改换入口或住宅出口。
 - 手动检测已开启的端口失败后，分别等待 5、15、30 秒再通过原线路复测，成功后立即结束。关闭重连可取消后续自动复测。手动停止端口或退出程序时中止该端口的重连。
 
 ### 从旧工具导入
@@ -49,12 +60,12 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 
 - 按旧组合的列表顺序从 12801 连续分配新端口，可修改起始值。重名、重复端口和不支持的节点类型会阻止整批导入。
 - 支持 VLESS 和 Trojan 的 TCP、WebSocket 常用参数，支持住宅代理单用及组合。不会继承跳过证书检查的设置。证书无效的服务器可能无法连接。
-- 不支持任意 YAML、Reality、Vision、UDP、TFO、分流规则或自定义 DNS。导入只映射已实现的字段，请核对后再启用。
+- 旧版 JSON 迁移不处理 REALITY、Vision 和新传输方式，请通过节点分享链接或订阅添加这些节点。
 - 「监听中」表示本地端口已开。SSH 节点会预先登录，其余类型按请求建立上游连接。连接失败计数用于辅助排查，不能代替出口可用性检查。关闭窗口会停止全部端口，下次启动需手动开启。
 
 ## 数据
 
-SQLite 文件位于 `%LOCALAPPDATA%\ProxyCore\library.db`。节点和端口作为一个快照，由当前用户的 Windows DPAPI 加密后保存。读取界面状态时不返回节点密码或 UUID。数据库不能作为跨 Windows 帐户的通用备份。原工具的 JSON 仍可能包含明文，请妥善保管。
+SQLite 文件位于 `%LOCALAPPDATA%\ProxyCore\library.db`。节点、订阅和端口作为一个快照，由当前用户的 Windows DPAPI 加密后保存。读取界面状态时不返回节点密码或 UUID。数据库不能作为跨 Windows 帐户的通用备份。原工具的 JSON 仍可能包含明文，请妥善保管。
 
 所有代理仅绑定 IPv4 回环地址，未设置本机客户端鉴权。本机其他程序也能访问已开启的端口。只有手动触发的检测及其后续复测会请求外部 IP 检测服务。
 
@@ -73,6 +84,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 - `frontend/public/proxycore.svg` 是图标源文件。构建脚本将其渲染为 `assets/ProxyCore.png` 和十个尺寸的 `assets/ProxyCore.ico`，再由 `cmd/icon` 生成 Windows 图标和版本资源。
 - `outbound.go` 定义可组合的拨号函数，`ssh.go` 和 `xray.go` 分别实现入口。
 - `import.go` 只读转换旧版 JSON 中的 YAML 片段。
-- `core_test.go` 和 `xray_test.go` 使用本机临时服务检查 SSH 认证、指纹、链式转发、Xray WebSocket 往返及加密存储。可选环境变量 `PROXYCORE_TEST_IMPORT` 指向旧工具数据文件，用于只读验证转换和实例初始化，不发起真实出口请求。
+- `links.go` 和 `protocols.go` 解析分享链接，`feed.go` 和 `subscription.go` 负责订阅解析、同步与调度。
+- `core_test.go`、`features_test.go` 和 `xray_test.go` 使用本机临时服务检查 SSH 认证、主机指纹、订阅更新、链式转发、多协议数据往返及加密存储。可选环境变量 `PROXYCORE_TEST_IMPORT` 指向旧工具数据文件，用于只读验证转换和实例初始化，不发起真实出口请求。
 
 本项目使用的第三方依赖版本见 `go.mod`、`go.sum` 和 `frontend/package-lock.json`。内嵌的 [Xray-core](https://github.com/XTLS/Xray-core) 使用 MPL-2.0。此版本用于本地试用，尚未制作安装包、数字签名或分发用的第三方许可清单。

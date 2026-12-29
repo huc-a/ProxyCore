@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, nextTick, computed, onMounted, onUnmounted, watch } from 'vue'
 import {
   NButton,
   NInput,
@@ -14,6 +14,7 @@ import {
 } from 'naive-ui'
 import {
   Cable,
+  Rss,
   Network,
   Layers3,
   Waypoints,
@@ -53,6 +54,7 @@ import {
   type Preview,
   type LinkReport,
   type Snapshot,
+  type Sub,
 } from './api'
 const theme = {
   common: {
@@ -69,7 +71,7 @@ const page = ref(0),
   modal = ref(''),
   busy = ref(false),
   loading = ref(true)
-const state = ref<Snapshot>({ Nodes: [], Routes: [] })
+const state = ref<Snapshot>({ Nodes: [], Routes: [], Subscriptions: [] })
 const note = ref(''),
   failure = ref(false),
   error = ref(''),
@@ -119,11 +121,13 @@ const tabs = [
   { name: '端口管理', icon: Cable },
   { name: '入口节点', icon: Server },
   { name: '住宅代理', icon: Layers3 },
+  { name: '订阅管理', icon: Rss },
 ]
 const count = computed(() => [
   state.value.Routes.length,
   state.value.Nodes.filter((n) => !residential(n)).length,
   state.value.Nodes.filter(residential).length,
+  state.value.Subscriptions.length,
 ])
 const running = computed(() => state.value.Routes.filter((r) => r.Running))
 const connections = computed(() => running.value.reduce((sum, r) => sum + r.Active, 0))
@@ -136,7 +140,7 @@ const ports = computed(() =>
 )
 const nodes = computed(() =>
   state.value.Nodes.filter(
-    (n) => residential(n) === (page.value === 2) && match(n.Name, n.Host, n.Kind, n.Port),
+    (n) => residential(n) === (page.value === 2) && match(n.Name, n.Host, n.Kind, n.Port, n.Source),
   ),
 )
 const node = (name: string) => state.value.Nodes.find((n) => n.Name === name)
@@ -144,9 +148,11 @@ const asOption = (n: NodeInfo) => ({ label: n.Name + ' · ' + n.Kind.toUpperCase
 const entries = computed(() => state.value.Nodes.map(asOption)),
   exits = computed(() => state.value.Nodes.filter(residential).map(asOption))
 const sshKinds = [
-  { value: 'ssh', label: 'SSH · 密码登录' },
+  { value: 'ssh', label: 'SSH' },
   { value: 'vless', label: 'VLESS' },
   { value: 'trojan', label: 'Trojan' },
+  { value: 'vmess', label: 'VMess' },
+  { value: 'shadowsocks', label: 'Shadowsocks' },
 ]
 const resKinds = ['socks5', 'http', 'https'].map((value) => ({ value, label: value.toUpperCase() }))
 const n = ref<NodeInfo>(blank()),
@@ -157,11 +163,89 @@ const r = ref<Route>({ Entry: '', Exit: '', Port: 12801, NoReconnect: false }),
 const preview = ref<Preview | null>(null),
   base = ref(12801)
 const isSSH = computed(() => n.value.Kind === 'ssh')
-function chooseMode(paste:boolean){
- linkMode.value=paste
- error.value=''
+const sub = ref({ name: '', url: '', hours: 24, edit: false, keep: true })
+const feeds = computed(() => state.value.Subscriptions.filter((s) => match(s.Name, s.Domain)))
+function openSub(item?: Sub, url = '', remove = false) {
+  resetLinks()
+  sub.value = { name: item?.Name || '', url, hours: item?.Hours ?? 24, edit: !!item, keep: true }
+  open(remove ? 'remove' : 'sub')
+}
+function viewSource(name: string) {
+  page.value = 1
+  nextTick(() => {
+    search.value = name
+  })
+}
+function saveSub() {
+  const { name, url, hours, edit } = sub.value
+  run(
+    async () => {
+      await api.SaveSubscription(name, url, hours, edit)
+      page.value = 3
+      search.value = ''
+    },
+    edit ? '订阅已保存' : '订阅已导入，可在入口节点中创建端口',
+    true,
+  )
+}
+const subscriptionLink = computed(() => !fallback.value && /^https:\/\/\S+$/i.test(links.value.trim()))
+const keyPicker = ref<HTMLInputElement>()
+const security = ref('tls')
+const choices = (list: string[]) => list.map((value) => ({ value, label: value }))
+function updateSecurity(s: string) {
+  security.value = s
+  const x = n.value
+  x.TLS = s === 'tls'
+  if (s !== 'reality') {
+    x.PublicKey = x.ShortID = x.SpiderX = ''
+  }
+  if (s === 'reality' && !x.ClientFP) x.ClientFP = 'chrome'
+  if (s !== 'tls') x.ALPN = ''
+  if (s === 'none') {
+    x.Flow = x.ClientFP = x.SNI = ''
+  }
+}
+function changeNetwork(net: string) {
+  const x = n.value
+  x.Network = net
+  if (net !== 'tcp') x.Flow = ''
+  if (net !== 'grpc') {
+    x.MultiMode = false
+    x.ServiceName = x.Authority = ''
+  }
+  if (net === 'ws' || net === 'httpupgrade') {
+    if (security.value === 'reality') updateSecurity('tls')
+    if (!x.Path) x.Path = '/'
+  } else {
+    x.Path = x.WSHost = ''
+  }
+}
+async function loadKey(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  const dest = n.value
+  input.value = ''
+  dest.Secret = ''
+  dest.Passphrase = ''
+  error.value = ''
+  if (file.size > 65536) {
+    error.value = '私钥文件不能超过 64 KB'
+    return
+  }
+  try {
+    const text = await file.text()
+    if (dest === n.value && dest.KeyAuth) dest.Secret = text
+  } catch {
+    error.value = '无法读取私钥文件'
+  }
+}
+function chooseMode(paste: boolean) {
+  linkMode.value = paste
+  error.value = ''
 }
 function resetLinks() {
+  sub.value.url = ''
   links.value = ''
   reveal.value = false
   report.value = null
@@ -172,7 +256,7 @@ watch([links, fallback, linkMode, modal], ([text, kind, mode, current], _, inval
   parsing.value = false
   if (current !== 'node' || !mode) return
   error.value = ''
-  if (!text.trim()) return
+  if (!text.trim() || subscriptionLink.value) return
   parsing.value = true
   let active = true
   const id = setTimeout(async () => {
@@ -231,6 +315,7 @@ function addNode(kind: string, item?: NodeInfo, manual = false) {
   n.value = item
     ? { ...item }
     : { ...blank(), Kind: kind, Port: kind === 'ssh' ? 22 : kind === 'socks5' ? 1080 : 443 }
+  security.value = n.value.PublicKey ? 'reality' : n.value.TLS ? 'tls' : 'none'
   accepted.value = !!item
   open('node')
 }
@@ -242,6 +327,13 @@ function changeType(kind: string) {
     Host: n.value.Host,
     Port: ({ ssh: 22, socks5: 1080, http: 8080 } as Record<string, number>)[kind] || 443,
   }
+  security.value = 'tls'
+  if (kind === 'shadowsocks') {
+    n.value.Cipher = 'aes-256-gcm'
+    changeNetwork('tcp')
+    updateSecurity('none')
+  }
+  if (kind === 'vmess') n.value.Cipher = 'auto'
   accepted.value = false
 }
 function resetPin() {
@@ -291,6 +383,10 @@ async function fingerprint() {
 async function saveNode() {
   const form = { ...n.value }
   form.Name = form.Name.trim() || form.Kind.toUpperCase() + ' · ' + form.Host + ':' + form.Port
+  if (security.value === 'reality' && !form.PublicKey) {
+    error.value = '请输入 REALITY 公钥'
+    return
+  }
   if (isSSH.value && !accepted.value) {
     error.value = '请获取指纹并核对后确认'
     return
@@ -416,7 +512,7 @@ watch(page, () => (search.value = ''))
         <div class="bottom">
           <div class="safe"><ShieldCheck />仅本机访问</div>
           <code>127.0.0.1</code>
-          <div class="version">ProxyCore · v0.3.0</div>
+          <div class="version">ProxyCore · v0.4.0</div>
         </div>
       </aside>
       <main>
@@ -427,8 +523,9 @@ watch(page, () => (search.value = ''))
               {{
                 [
                   '管理本地 HTTP 和 SOCKS5 端口及转发路径',
-                  '管理 SSH、VLESS 和 Trojan 服务器',
+                  '管理 SSH、VLESS、Trojan、VMess 和 Shadowsocks',
                   '配置可独立使用或接在入口后的代理',
+                  '从链接同步入口节点，自动更新仅在程序运行时执行',
                 ][page]
               }}
             </p>
@@ -441,7 +538,14 @@ watch(page, () => (search.value = ''))
               ><Square :size="14" />{{ scope === '全部' ? '全部停止' : '停止' + scope }}</n-button
             >
           </template>
+          <n-button v-if="page === 1" :disabled="!!fatal || busy" @click="openSub()"
+            ><Rss />添加订阅</n-button
+          >
+          <n-button v-if="page === 3" type="primary" :disabled="!!fatal || busy" @click="openSub()"
+            ><Plus />添加订阅</n-button
+          >
           <n-button
+            v-else
             type="primary"
             :disabled="!!fatal || busy"
             @click="page === 0 && count[1] + count[2] ? addRoute() : addNode(page === 2 ? 'socks5' : 'ssh')"
@@ -481,7 +585,7 @@ watch(page, () => (search.value = ''))
         <div v-if="fatal" class="alert">{{ fatal }}</div>
         <article v-else>
           <div class="tools">
-            <h2>{{ ['本地端口', '节点列表', '代理列表'][page] }}</h2>
+            <h2>{{ ['本地端口', '节点列表', '代理列表', '订阅来源'][page] }}</h2>
             <template v-if="page === 0 && count[0]">
               <span v-if="work" class="meter">{{ work }}</span>
               <button v-else-if="selected.length" class="selection" title="清除选择" @click="checked = []">
@@ -511,7 +615,9 @@ watch(page, () => (search.value = ''))
             <n-input
               v-model:value="search"
               clearable
-              :placeholder="page ? '搜索名称、协议或地址' : '搜索端口、节点或 IP'"
+              :placeholder="
+                page === 3 ? '搜索订阅名称或域名' : page ? '搜索名称、协议或地址' : '搜索端口、节点或 IP'
+              "
               style="width: 218px"
               size="small"
               ><template #prefix><Search :size="15" color="#8c96a6" /></template
@@ -522,11 +628,20 @@ watch(page, () => (search.value = ''))
             <div v-for="msg in batchError" :key="msg">{{ msg }}</div>
           </div>
           <div v-if="loading" class="empty">正在读取本地数据…</div>
-          <div v-else-if="page === 0 ? !ports.length : !nodes.length" class="empty">
+          <div
+            v-else-if="page === 3 ? !feeds.length : page === 0 ? !ports.length : !nodes.length"
+            class="empty"
+          >
             <template v-if="search"
               ><Search />
               <h3>没有匹配项</h3>
               <n-button @click="search = ''">清空搜索</n-button></template
+            >
+            <template v-else-if="page === 3"
+              ><i><Rss /></i>
+              <h3>还没有订阅</h3>
+              <p>粘贴 HTTPS 订阅链接，批量导入并定期更新入口节点。</p>
+              <n-button type="primary" @click="openSub()"><Plus />添加订阅</n-button></template
             >
             <template v-else-if="!page && !state.Nodes.length">
               <div class="diagram">
@@ -600,6 +715,7 @@ watch(page, () => (search.value = ''))
                     >{{ node(row.Entry)?.Kind.toUpperCase()
                     }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}</small
                   >
+                  <small v-if="row.RestartNeeded" class="check-error">订阅已更新，重启端口后生效</small>
                   <small v-if="row.SSHStatus" class="check-error" :title="row.SSHStatus">{{
                     row.SSHStatus
                   }}</small>
@@ -664,6 +780,52 @@ watch(page, () => (search.value = ''))
               </tr>
             </tbody>
           </table>
+          <table v-else-if="page === 3" class="feedtable">
+            <thead>
+              <tr>
+                <th>订阅名称</th>
+                <th>节点</th>
+                <th>自动更新</th>
+                <th>上次成功 / 状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in feeds" :key="s.Name">
+                <td>
+                  <div class="name">{{ s.Name }}</div>
+                  <small>{{ s.Domain }}</small>
+                </td>
+                <td>
+                  <n-button text type="primary" @click="viewSource(s.Name)">{{ s.Count }} 个</n-button>
+                </td>
+                <td>{{ s.Hours ? '每 ' + s.Hours + ' 小时' : '手动' }}</td>
+                <td>
+                  {{ s.Last || '尚未更新'
+                  }}<small :class="{ 'check-error': s.Status.startsWith('更新失败') }">{{
+                    s.Updating ? '同步中…' : s.Status
+                  }}</small>
+                </td>
+                <td>
+                  <div class="inline">
+                    <button
+                      title="立即更新"
+                      :disabled="s.Updating || busy"
+                      @click="run(() => api.RefreshSubscription(s.Name), '订阅已更新')"
+                    >
+                      <RotateCw :class="{ spin: s.Updating }" />
+                    </button>
+                    <button title="编辑订阅" :disabled="s.Updating || busy" @click="openSub(s)">
+                      <Pencil />
+                    </button>
+                    <button title="移除订阅" :disabled="s.Updating || busy" @click="openSub(s, '', true)">
+                      <Trash2 />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
           <table v-else>
             <thead>
               <tr>
@@ -677,9 +839,19 @@ watch(page, () => (search.value = ''))
               <tr v-for="item in nodes" :key="item.Name">
                 <td>
                   <div class="name">{{ item.Name }}</div>
+                  <small v-if="item.Source" class="name">订阅 · {{ item.Source }}</small>
                 </td>
                 <td>
-                  <span class="tag">{{ item.Kind.toUpperCase() }}</span>
+                  <span class="tag">{{ item.Kind === 'shadowsocks' ? 'SS' : item.Kind.toUpperCase() }}</span>
+                  <small v-if="!residential(item)">{{
+                    item.Kind === 'ssh'
+                      ? item.KeyAuth
+                        ? '私钥'
+                        : '密码'
+                      : (item.Network === 'grpc' ? 'gRPC' : item.Network.toUpperCase()) +
+                        (item.PublicKey ? ' · REALITY' : item.TLS ? ' · TLS' : '') +
+                        (item.Flow ? ' · Vision' : '')
+                  }}</small>
                 </td>
                 <td>
                   <div class="name">
@@ -689,8 +861,11 @@ watch(page, () => (search.value = ''))
                 <td>
                   <div class="inline">
                     <n-button text type="primary" @click="addRoute(undefined, item.Name)">建端口</n-button
-                    ><button title="编辑" @click="addNode(item.Kind, item)"><Pencil /></button
-                    ><n-popconfirm @positive-click="run(() => api.DeleteNode(item.Name), '已删除节点')"
+                    ><button v-if="!item.Source" title="编辑" @click="addNode(item.Kind, item)">
+                      <Pencil /></button
+                    ><n-popconfirm
+                      v-if="!item.Source"
+                      @positive-click="run(() => api.DeleteNode(item.Name), '已删除节点')"
                       ><template #trigger
                         ><button title="删除"><Trash2 /></button></template
                       >确认删除此节点？</n-popconfirm
@@ -709,36 +884,67 @@ watch(page, () => (search.value = ''))
         <div class="heading">
           <h2>
             {{
-              modal === 'import'
-                ? '导入旧版配置'
-                : modal === 'route'
-                  ? old
-                    ? '编辑端口'
-                    : '新建端口'
-                  : edit
-                    ? residential(n)
-                      ? '编辑住宅代理'
-                      : '编辑节点'
-                    : residential(n)
-                      ? '添加住宅代理'
-                      : '添加节点'
+              modal === 'remove'
+                ? '移除订阅'
+                : modal === 'sub'
+                  ? sub.edit
+                    ? '编辑订阅'
+                    : '添加订阅'
+                  : modal === 'import'
+                    ? '导入旧版配置'
+                    : modal === 'route'
+                      ? old
+                        ? '编辑端口'
+                        : '新建端口'
+                      : edit
+                        ? residential(n)
+                          ? '编辑住宅代理'
+                          : '编辑节点'
+                        : residential(n)
+                          ? '添加住宅代理'
+                          : '添加节点'
             }}
           </h2>
           <button @click="close"><X /></button>
         </div>
+        <template v-if="modal === 'sub'">
+          <label
+            >订阅名称<n-input v-model:value="sub.name" :disabled="sub.edit || busy" placeholder="如 主线路"
+          /></label>
+          <label
+            >HTTPS 订阅链接<n-input
+              v-model:value="sub.url"
+              :disabled="busy"
+              type="password"
+              show-password-on="click"
+              :input-props="{ autocomplete: 'new-password' }"
+              :placeholder="sub.edit ? '留空保留现有地址' : 'https://…'"
+          /></label>
+          <label
+            >自动更新<n-select
+              v-model:value="sub.hours"
+              :disabled="busy"
+              :options="
+                [0, 1, 6, 12, 24, 72, 168].map((value) => ({
+                  value,
+                  label: value ? '每 ' + value + ' 小时' : '仅手动更新',
+                }))
+              "
+          /></label>
+          <p>
+            仅添加信任的订阅。支持逐行链接、Base64 和 Clash
+            YAML。更新时跳过不支持的节点，已在监听的端口需重启后使用新配置。
+          </p>
+        </template>
+        <template v-if="modal === 'remove'">
+          <p>移除「{{ sub.name }}」后将停止更新。已绑定端口的节点始终保留。</p>
+          <n-checkbox v-model:checked="sub.keep">同时保留未绑定端口的节点</n-checkbox>
+        </template>
         <div v-if="modal === 'node' && !edit" class="method">
-          <button
-            :disabled="busy"
-            :class="{ current: linkMode }"
-            @click="chooseMode(true)"
-          >
+          <button :disabled="busy" :class="{ current: linkMode }" @click="chooseMode(true)">
             <Link2 />粘贴链接
           </button>
-          <button
-            :disabled="busy"
-            :class="{ current: !linkMode }"
-            @click="chooseMode(false)"
-          >
+          <button :disabled="busy" :class="{ current: !linkMode }" @click="chooseMode(false)">
             <Pencil />手动填写
           </button>
         </div>
@@ -759,11 +965,14 @@ watch(page, () => (search.value = ''))
               spellcheck="false"
               autocomplete="off"
               :placeholder="
-                fallback ? '粘贴 SOCKS5、HTTP 或 HTTPS 代理地址' : '粘贴 vless://、trojan:// 或 ssh:// 链接'
+                fallback
+                  ? '粘贴 SOCKS5、HTTP 或 HTTPS 代理地址'
+                  : '粘贴 VLESS、VMess、Trojan、SS、SSH 或 HTTPS 订阅链接'
               "
             ></textarea>
             <p v-if="fallback">支持 用户名:密码@地址:端口、地址:端口:用户名:密码、地址:端口</p>
-            <p v-else>自动识别名称、服务器、TLS 和 WebSocket 参数。SSH 需单独核对主机指纹。</p>
+            <p v-else-if="subscriptionLink">检测到 HTTPS 地址，可作为订阅导入。</p>
+            <p v-else>自动识别协议、传输和安全参数。SSH 需单独核对主机指纹。</p>
           </div>
           <div v-if="fallback" class="link-head">
             <span>无协议前缀时使用</span
@@ -820,15 +1029,55 @@ watch(page, () => (search.value = ''))
                 @update:value="resetPin"
             /></label>
           </div>
-          <div class="fields" :class="{ single: !isSSH && !residential(n) }">
-            <label v-if="isSSH || residential(n)"
+          <div v-if="isSSH || residential(n)" class="fields" :class="{ single: !isSSH }">
+            <label
               >用户名<n-input
                 v-model:value="n.User"
                 :placeholder="isSSH ? 'SSH 登录用户' : '可选'"
                 @update:value="resetPin"
             /></label>
+            <label v-if="isSSH"
+              >登录方式<n-select
+                :value="n.KeyAuth ? 'key' : 'password'"
+                :options="[
+                  { value: 'password', label: '密码' },
+                  { value: 'key', label: 'SSH 私钥' },
+                ]"
+                @update:value="
+                  (v) => {
+                    n.KeyAuth = v === 'key'
+                    n.Secret = ''
+                    n.Passphrase = ''
+                  }
+                "
+            /></label>
+          </div>
+          <div v-if="isSSH && n.KeyAuth">
+            <div class="link-head">
+              <b>SSH 私钥</b><n-button size="small" @click="keyPicker?.click()">读取私钥文件</n-button>
+            </div>
+            <input type="file" hidden ref="keyPicker" @change="loadKey" />
+            <textarea
+              v-model="n.Secret"
+              class="linktext concealed"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="SSH 私钥"
+              :placeholder="edit ? '留空保留原私钥' : '选择文件或粘贴 OpenSSH / PEM 私钥'"
+            ></textarea>
             <label
-              >{{ n.Kind === 'vless' ? 'UUID' : '密码'
+              >解锁口令<n-input
+                v-model:value="n.Passphrase"
+                type="password"
+                show-password-on="click"
+                :input-props="{ autocomplete: 'new-password' }"
+                placeholder="仅加密私钥需要"
+            /></label>
+            <p>解锁后由 Windows 帐户加密保存私钥，不保存解锁口令。</p>
+          </div>
+          <div v-else>
+            <label
+              >{{ ['vless', 'vmess'].includes(n.Kind) ? 'UUID' : '密码'
               }}<n-input
                 v-model:value="n.Secret"
                 type="password"
@@ -844,30 +1093,95 @@ watch(page, () => (search.value = ''))
                 n.Fingerprint ? '重新获取' : '获取指纹'
               }}</n-button>
             </div>
-            <p>获取指纹时不会发送密码。请与服务器控制台或管理员提供的指纹核对。</p>
+            <p>获取指纹时不会使用登录凭据。请与服务器控制台或管理员提供的指纹核对。</p>
             <template v-if="n.Fingerprint"
               ><code>{{ n.Fingerprint }}</code
               ><n-checkbox v-model:checked="accepted">我已核对并信任该主机指纹</n-checkbox></template
             >
           </div>
+          <label v-else-if="n.Kind === 'shadowsocks'"
+            >加密方式<n-select
+              v-model:value="n.Cipher"
+              :options="
+                choices([
+                  'aes-128-gcm',
+                  'aes-256-gcm',
+                  'chacha20-ietf-poly1305',
+                  'xchacha20-ietf-poly1305',
+                  '2022-blake3-aes-128-gcm',
+                  '2022-blake3-aes-256-gcm',
+                  '2022-blake3-chacha20-poly1305',
+                ])
+              "
+          /></label>
           <template v-else-if="!residential(n)">
+            <label v-if="n.Kind === 'vmess'"
+              >VMess 加密方式<n-select
+                v-model:value="n.Cipher"
+                :options="choices(['auto', 'aes-128-gcm', 'chacha20-poly1305', 'none', 'zero'])"
+            /></label>
             <div class="fields">
               <label
                 >传输方式<n-select
-                  v-model:value="n.Network"
+                  :value="n.Network"
+                  @update:value="changeNetwork"
                   :options="[
                     { label: 'WebSocket', value: 'ws' },
                     { label: 'TCP', value: 'tcp' },
-                  ]" /></label
-              ><label>安全连接<n-checkbox v-model:checked="n.TLS">启用 TLS 并校验证书</n-checkbox></label>
+                    { label: 'gRPC', value: 'grpc' },
+                    { label: 'HTTPUpgrade', value: 'httpupgrade' },
+                  ]"
+              /></label>
+              <label
+                >连接安全<n-select
+                  :value="security"
+                  @update:value="updateSecurity"
+                  :options="[
+                    { label: '无', value: 'none' },
+                    { label: 'TLS', value: 'tls' },
+                    {
+                      label: 'REALITY',
+                      value: 'reality',
+                      disabled: n.Kind === 'vmess' || !['tcp', 'grpc'].includes(n.Network),
+                    },
+                  ]"
+              /></label>
             </div>
-            <div v-if="n.Network === 'ws'" class="fields">
-              <label>WebSocket Host<n-input v-model:value="n.WSHost" placeholder="默认服务器地址" /></label
-              ><label>路径<n-input v-model:value="n.Path" placeholder="/" /></label>
+            <div v-if="['ws', 'httpupgrade'].includes(n.Network)" class="fields">
+              <label>Host<n-input v-model:value="n.WSHost" placeholder="默认服务器地址" /></label>
+              <label>路径<n-input v-model:value="n.Path" placeholder="/" /></label>
             </div>
-            <label v-if="n.TLS"
-              >TLS 服务器名称（SNI）<n-input v-model:value="n.SNI" placeholder="默认服务器地址"
+            <template v-if="n.Network === 'grpc'">
+              <div class="fields">
+                <label>服务名<n-input v-model:value="n.ServiceName" placeholder="serviceName" /></label>
+                <label>Authority<n-input v-model:value="n.Authority" placeholder="可选" /></label>
+              </div>
+              <n-checkbox v-model:checked="n.MultiMode">gRPC Multi 模式</n-checkbox>
+            </template>
+            <div v-if="security !== 'none'" class="fields">
+              <label
+                >服务器名称（SNI）<n-input
+                  v-model:value="n.SNI"
+                  :placeholder="security === 'reality' ? '必填' : '默认服务器地址'"
+              /></label>
+              <label>客户端指纹<n-input v-model:value="n.ClientFP" placeholder="chrome" /></label>
+            </div>
+            <label v-if="security === 'tls'"
+              >ALPN<n-input v-model:value="n.ALPN" placeholder="可选，如 h2,http/1.1"
             /></label>
+            <template v-if="security === 'reality'">
+              <label>REALITY 公钥<n-input v-model:value="n.PublicKey" placeholder="pbk" /></label>
+              <div class="fields">
+                <label>Short ID<n-input v-model:value="n.ShortID" placeholder="可选，十六进制" /></label>
+                <label>SpiderX<n-input v-model:value="n.SpiderX" placeholder="/" /></label>
+              </div>
+            </template>
+            <n-checkbox
+              v-if="n.Kind === 'vless' && n.Network === 'tcp' && security !== 'none'"
+              :checked="!!n.Flow"
+              @update:checked="(v) => (n.Flow = v ? 'xtls-rprx-vision' : '')"
+              >启用 XTLS Vision</n-checkbox
+            >
           </template>
         </template>
         <template v-if="modal === 'route'">
@@ -923,7 +1237,28 @@ watch(page, () => (search.value = ''))
         <div class="actions end">
           <n-button :disabled="busy" @click="close">取消</n-button>
           <n-button
-            v-if="modal === 'import'"
+            v-if="modal === 'sub'"
+            type="primary"
+            :disabled="!sub.name.trim() || (!sub.edit && !sub.url.trim())"
+            :loading="busy"
+            @click="saveSub"
+            >{{ sub.edit ? '保存订阅' : '导入订阅' }}</n-button
+          >
+          <n-button
+            v-else-if="modal === 'remove'"
+            type="error"
+            :loading="busy"
+            @click="run(() => api.RemoveSubscription(sub.name, sub.keep), '订阅已移除', true)"
+            >确认移除</n-button
+          >
+          <n-button
+            v-else-if="modal === 'node' && linkMode && subscriptionLink"
+            type="primary"
+            @click="openSub(undefined, links.trim())"
+            >添加订阅</n-button
+          >
+          <n-button
+            v-else-if="modal === 'import'"
             type="primary"
             :loading="busy"
             @click="

@@ -4,7 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	_ "github.com/xtls/xray-core/proxy/shadowsocks"
+	_ "github.com/xtls/xray-core/proxy/shadowsocks_2022"
+	_ "github.com/xtls/xray-core/proxy/vmess/outbound"
+	_ "github.com/xtls/xray-core/transport/internet/grpc"
+	_ "github.com/xtls/xray-core/transport/internet/httpupgrade"
+	_ "github.com/xtls/xray-core/transport/internet/reality"
 	"net"
+	"strings"
 
 	_ "github.com/xtls/xray-core/app/dispatcher"
 	_ "github.com/xtls/xray-core/app/log"
@@ -25,24 +32,41 @@ func xrayOutbound(n Node) (upstream, error) {
 	type obj = map[string]any
 	server := obj{"address": n.Host, "port": n.Port}
 	settings := obj{}
-	if n.Kind == "vless" {
-		server["users"] = []obj{{"id": n.Secret, "encryption": "none"}}
+	switch n.Kind {
+	case "vmess":
+		server["users"] = []obj{{"id": n.Secret, "security": n.Cipher}}
+		settings = obj{"vnext": []obj{server}}
+	case "vless":
+		server["users"] = []obj{{"id": n.Secret, "encryption": "none", "flow": n.Flow}}
 		settings["vnext"] = []obj{server}
-	} else {
+	default:
+		if n.Kind == "shadowsocks" {
+			server["method"] = n.Cipher
+		}
 		server["password"] = n.Secret
 		settings["servers"] = []obj{server}
 	}
 	stream := obj{"network": n.Network}
-	if n.Network == "ws" {
-		stream["wsSettings"] = obj{"path": n.Path, "host": n.WSHost}
+	switch n.Network {
+	case "ws", "httpupgrade":
+		stream[n.Network+"Settings"] = obj{"path": n.Path, "host": n.WSHost}
+	case "grpc":
+		stream["grpcSettings"] = obj{"serviceName": n.ServiceName, "authority": n.Authority, "multiMode": n.MultiMode}
 	}
-	if n.TLS {
+	if n.PublicKey != "" {
+		stream["security"] = "reality"
+		stream["realitySettings"] = obj{"serverName": n.SNI, "fingerprint": n.ClientFP, "publicKey": n.PublicKey, "shortId": n.ShortID, "spiderX": n.SpiderX}
+	} else if n.TLS {
 		sni := n.SNI
 		if sni == "" {
 			sni = n.Host
 		}
 		stream["security"] = "tls"
-		stream["tlsSettings"] = obj{"serverName": sni, "fingerprint": n.ClientFP}
+		tls := obj{"serverName": sni, "fingerprint": n.ClientFP}
+		if n.ALPN != "" {
+			tls["alpn"] = strings.Split(n.ALPN, ",")
+		}
+		stream["tlsSettings"] = tls
 	}
 	raw, err := json.Marshal(obj{"log": obj{"loglevel": "none"}, "outbounds": []obj{{"protocol": n.Kind, "settings": settings, "streamSettings": stream}}})
 	if err != nil {

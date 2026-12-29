@@ -39,6 +39,7 @@ func main() {
 			a.initError = e != nil
 			if e == nil {
 				a.lib = l
+				a.startSubscriptions()
 			}
 		},
 		OnShutdown: func(ctx context.Context) { a.shutdown() },

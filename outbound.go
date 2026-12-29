@@ -44,7 +44,7 @@ func buildUpstream(ctx context.Context, n, exit Node, auto bool) (upstream, erro
 		}
 		session := newSSHSession(ctx, n, client, auto)
 		u = upstream{dial: session.dial, close: session.close, session: session}
-	case "vless", "trojan":
+	case "vless", "trojan", "vmess", "shadowsocks":
 		var err error
 		u, err = xrayOutbound(n)
 		if err != nil {

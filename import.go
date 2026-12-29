@@ -49,7 +49,7 @@ func migrate(data []byte, base int) (Library, Preview, error) {
 			return l, v, invalid
 		}
 		o := parts[0]
-		if o.Flow != "" || strings.Contains(item.Yaml, "reality-opts:") || strings.Contains(item.Yaml, "dialer-proxy:") && (o.Type != "socks5" && o.Type != "http") {
+		if (o.Type != "vless" && o.Type != "trojan" && o.Type != "http" && o.Type != "socks5") || (o.Network != "" && o.Network != "ws" && o.Network != "tcp") || o.Flow != "" || strings.Contains(item.Yaml, "reality-opts:") || strings.Contains(item.Yaml, "dialer-proxy:") && (o.Type != "socks5" && o.Type != "http") {
 			return l, v, errors.New("检测到不支持的协议参数，已取消整批导入")
 		}
 		n := Node{Name: item.Name, Kind: o.Type, Host: o.Server, Port: o.Port, User: o.Username, Secret: o.Password,
@@ -118,7 +118,7 @@ func (a *App) PreviewImport(base int) (*Preview, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	merged := Library{Nodes: append([]Node{}, a.lib.Nodes...), Routes: append([]Route{}, a.lib.Routes...)}
+	merged := Library{Subscriptions: a.lib.Subscriptions, Nodes: append([]Node{}, a.lib.Nodes...), Routes: append([]Route{}, a.lib.Routes...)}
 	merged.Nodes = append(merged.Nodes, lib.Nodes...)
 	merged.Routes = append(merged.Routes, lib.Routes...)
 	if e = merged.validate(); e != nil {

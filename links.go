@@ -37,7 +37,7 @@ func decodePart(part string) (string, error) {
 
 func parseBare(s, kind string) (Node, error) {
 	if !proxyKind(kind) {
-		return Node{}, errors.New("请粘贴 VLESS、Trojan 或 SSH 链接")
+		return Node{}, errors.New("请粘贴 VLESS、Trojan、VMess、SS 或 SSH 链接")
 	}
 	n := Node{Kind: kind}
 	body, label, _ := strings.Cut(s, "#")
@@ -98,7 +98,11 @@ func parseLink(s, fallback string) (Node, error) {
 		if scheme == "socks" || scheme == "socks5h" {
 			scheme = "socks5"
 		}
-		if proxyKind(scheme) && !strings.Contains(rest, "@") && strings.Count(strings.SplitN(rest, "#", 2)[0], ":") >= 3 && !strings.HasPrefix(rest, "[") {
+		if scheme == "ss" {
+			n, err = parseSS(rest)
+		} else if scheme == "vmess" && !strings.Contains(rest, "@") {
+			n, err = parseVMess(rest)
+		} else if proxyKind(scheme) && !strings.Contains(rest, "@") && strings.Count(strings.SplitN(rest, "#", 2)[0], ":") >= 3 && !strings.HasPrefix(rest, "[") {
 			n, err = parseBare(rest, scheme)
 		} else {
 			n, err = parseURI(s)
@@ -107,7 +111,22 @@ func parseLink(s, fallback string) (Node, error) {
 	if err != nil {
 		return Node{}, err
 	}
+	return finishLink(n)
+}
+func finishLink(n Node) (Node, error) {
 	n.Name = strings.TrimSpace(n.Name)
+	if n.Network == "raw" {
+		n.Network = "tcp"
+	}
+	if n.PublicKey != "" && n.ClientFP == "" {
+		n.ClientFP = "chrome"
+	}
+	if n.Kind == "vmess" && n.Cipher == "" {
+		n.Cipher = "auto"
+	}
+	if (n.Network == "httpupgrade" || n.Network == "ws") && n.Path == "" {
+		n.Path = "/"
+	}
 	if n.Name == "" {
 		n.Name = strings.ToUpper(n.Kind) + " · " + n.addr()
 	}
@@ -118,7 +137,7 @@ func parseLink(s, fallback string) (Node, error) {
 		// The actual save still requires a verified host key in SaveNode.
 		return n, nil
 	}
-	if err = n.validate(); err != nil {
+	if err := n.validate(); err != nil {
 		return Node{}, err
 	}
 	return n, nil
@@ -144,7 +163,7 @@ func parseURI(raw string) (Node, error) {
 	if strings.IndexFunc(pass, unicode.IsControl) >= 0 || !utf8.ValidString(pass) {
 		return Node{}, errLink
 	}
-	n.Port = map[string]int{"socks5": 1080, "http": 80, "https": 443, "ssh": 22, "vless": 443, "trojan": 443}[kind]
+	n.Port = map[string]int{"socks5": 1080, "http": 80, "https": 443, "ssh": 22, "vless": 443, "trojan": 443, "vmess": 443}[kind]
 	if u.Port() != "" {
 		n.Port, e = strconv.Atoi(u.Port())
 		if e != nil {
@@ -159,7 +178,7 @@ func parseURI(raw string) (Node, error) {
 		n.Secret = pass
 		return n, nil
 	}
-	if kind != "vless" && kind != "trojan" {
+	if kind != "vless" && kind != "trojan" && kind != "vmess" {
 		return Node{}, errors.New("暂不支持该协议")
 	}
 	if u.Path != "" && u.Path != "/" || hasPass {
@@ -176,7 +195,7 @@ func parseURI(raw string) (Node, error) {
 			return Node{}, errLink
 		}
 		switch key {
-		case "type", "security", "encryption", "sni", "servername", "fp", "host", "path", "allowinsecure", "insecure", "flow", "headertype":
+		case "type", "security", "encryption", "sni", "servername", "fp", "host", "path", "allowinsecure", "insecure", "flow", "headertype", "pbk", "sid", "spx", "servicename", "authority", "mode", "alpn", "scy":
 		default:
 			if vals[0] != "" {
 				return Node{}, errors.New("链接包含尚未支持的附加参数，请核对传输配置")
@@ -189,7 +208,13 @@ func parseURI(raw string) (Node, error) {
 			return Node{}, errors.New("不允许跳过 TLS 证书验证")
 		}
 	}
-	if options["flow"] != "" || options["encryption"] != "" && options["encryption"] != "none" || options["headertype"] != "" && options["headertype"] != "none" {
+	if kind == "vmess" {
+		n.Cipher = options["scy"]
+		if n.Cipher == "" {
+			n.Cipher = options["encryption"]
+		}
+	}
+	if kind != "vmess" && options["encryption"] != "" && options["encryption"] != "none" || options["headertype"] != "" && options["headertype"] != "none" {
 		return Node{}, errors.New("暂不支持该加密、伪装或流控参数")
 	}
 	n.Secret = user
@@ -204,8 +229,25 @@ func parseURI(raw string) (Node, error) {
 		n.TLS = false
 	case "tls":
 		n.TLS = true
+	case "reality":
+		n.PublicKey = options["pbk"]
+		if n.PublicKey == "" {
+			return Node{}, errors.New("REALITY 缺少公钥 pbk")
+		}
 	default:
-		return Node{}, errors.New("仅支持 TLS 或普通 TCP / WS，不支持 Reality")
+		return Node{}, errors.New("暂不支持该连接安全类型")
+	}
+	if n.PublicKey == "" && (options["pbk"] != "" || options["sid"] != "" || options["spx"] != "") {
+		return Node{}, errors.New("REALITY 参数需要 security=reality")
+	}
+	n.Flow, n.ShortID, n.SpiderX, n.ALPN = options["flow"], options["sid"], options["spx"], options["alpn"]
+	n.Authority, n.ServiceName = options["authority"], options["servicename"]
+	switch options["mode"] {
+	case "", "gun":
+	case "multi":
+		n.MultiMode = true
+	default:
+		return Node{}, errors.New("无效的 gRPC 模式")
 	}
 	n.SNI = options["sni"]
 	if n.SNI == "" {
@@ -214,7 +256,15 @@ func parseURI(raw string) (Node, error) {
 	n.ClientFP = options["fp"]
 	n.WSHost = options["host"]
 	n.Path = options["path"]
-	if n.Network == "ws" {
+	if n.Network == "grpc" {
+		if n.ServiceName == "" {
+			n.ServiceName = n.Path
+		}
+		if n.Authority == "" {
+			n.Authority = n.WSHost
+		}
+		n.WSHost, n.Path = "", ""
+	} else if n.Network == "ws" || n.Network == "httpupgrade" {
 		if n.Path == "" {
 			n.Path = "/"
 		}
@@ -222,18 +272,18 @@ func parseURI(raw string) (Node, error) {
 			return Node{}, errors.New("WebSocket 路径必须以 / 开头")
 		}
 	} else if n.WSHost != "" || n.Path != "" {
-		return Node{}, errors.New("Host 和路径需要 WebSocket 传输")
+		return Node{}, errors.New("Host 和路径需要 WS 或 HTTPUpgrade 传输")
 	}
 	return n, nil
 }
 
 func identity(n Node) Node {
-	n.Name = ""
+	n.Name, n.Source, n.SourceName = "", "", ""
 	n.Host = strings.ToLower(n.Host)
 	if n.residential() || n.Kind == "ssh" {
-		return Node{Kind: n.Kind, Host: n.Host, Port: n.Port, User: n.User, Secret: n.Secret}
+		return Node{Kind: n.Kind, Host: n.Host, Port: n.Port, User: n.User, Secret: n.Secret, KeyAuth: n.KeyAuth}
 	}
-	if n.Kind == "vless" {
+	if n.Kind == "vless" || n.Kind == "vmess" {
 		n.Secret = strings.ToLower(n.Secret)
 	}
 	if n.Network == "ws" && n.Path == "" {
@@ -281,9 +331,14 @@ func planLinks(l Library, text, fallback string) (Library, LinkReport, error) {
 			item.Kind = n.Kind
 			if n.Network != "" {
 				item.Transport = strings.ToUpper(n.Network)
-				if n.TLS {
+				if n.PublicKey != "" {
+					item.Transport += " + REALITY"
+				} else if n.TLS {
 					item.Transport += " + TLS"
 				}
+			}
+			if n.Flow != "" {
+				item.Transport += " + Vision"
 			}
 			key := identity(n)
 			if existing, ok := byConfig[key]; ok {

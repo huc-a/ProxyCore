@@ -19,18 +19,22 @@ type App struct {
 	checks            map[int]*checkJob
 	checkSlots        chan struct{}
 	workers           sync.WaitGroup
+	subCtx            context.Context
+	subCancel         context.CancelFunc
+	updating          map[string]bool
 }
 type RouteView struct {
 	Route
-	Running, Starting bool
-	Active, Failures  int64
-	Check             CheckResult
-	SSHStatus         string
-	Reconnects        int
+	Running, Starting, RestartNeeded bool
+	Active, Failures                 int64
+	Check                            CheckResult
+	SSHStatus                        string
+	Reconnects                       int
 }
 type View struct {
-	Nodes  []Node
-	Routes []RouteView
+	Nodes         []Node
+	Routes        []RouteView
+	Subscriptions []SubscriptionView
 }
 
 func (a *App) ready() error {
@@ -47,8 +51,9 @@ func (a *App) State() (View, error) {
 		return View{}, err
 	}
 	v := View{Nodes: []Node{}, Routes: []RouteView{}}
+	v.Subscriptions = a.subscriptionViews()
 	for _, n := range a.lib.Nodes {
-		n.Secret = ""
+		n.Secret, n.Passphrase, n.PrivateKey = "", "", ""
 		v.Nodes = append(v.Nodes, n)
 	}
 	for _, r := range a.lib.Routes {
@@ -61,6 +66,9 @@ func (a *App) State() (View, error) {
 				x.SSHStatus, x.Reconnects = l.session.state()
 			}
 			x.Running = true
+			if l.entry.Source != "" {
+				x.RestartNeeded = identity(l.entry) != identity(a.lib.node(r.Entry))
+			}
 			x.Active = l.active.Load()
 			x.Failures = l.failures.Load()
 		}
@@ -94,6 +102,18 @@ func (a *App) SaveNode(n Node, edit bool) error {
 	defer a.mu.Unlock()
 	l := a.lib
 	l.Nodes = slices.Clone(l.Nodes)
+	if n.Source != "" || n.SourceName != "" {
+		return errors.New("订阅节点由订阅统一管理")
+	}
+	n.PrivateKey = ""
+	if n.Secret == "" && n.Passphrase != "" {
+		return errors.New("请同时导入私钥")
+	}
+	if n.Secret != "" {
+		if err := n.prepareKey(); err != nil {
+			return err
+		}
+	}
 	if !edit {
 		l.Nodes = append(l.Nodes, n)
 		return a.commit(l)
@@ -101,6 +121,9 @@ func (a *App) SaveNode(n Node, edit bool) error {
 	for i, old := range l.Nodes {
 		if old.Name != n.Name {
 			continue
+		}
+		if old.Source != "" {
+			return errors.New("请先移除订阅并保留节点，再手动修改")
 		}
 		if n.Kind != old.Kind {
 			return errors.New("不能更改节点类型")
@@ -110,13 +133,13 @@ func (a *App) SaveNode(n Node, edit bool) error {
 				return errors.New("请先停止使用此节点的端口")
 			}
 		}
-		if n.Secret == "" {
-			if n.Host != old.Host || n.Port != old.Port || n.User != old.User || n.Fingerprint != old.Fingerprint || n.TLS != old.TLS || n.SNI != old.SNI || n.WSHost != old.WSHost {
-				if old.Secret != "" {
+		if n.Secret == "" && n.PrivateKey == "" {
+			if n.KeyAuth != old.KeyAuth || n.PublicKey != old.PublicKey || n.Host != old.Host || n.Port != old.Port || n.User != old.User || n.Fingerprint != old.Fingerprint || n.TLS != old.TLS || n.SNI != old.SNI || n.WSHost != old.WSHost {
+				if old.Secret != "" || old.PrivateKey != "" {
 					return errors.New("连接信息变更，请重新填写凭据")
 				}
 			}
-			n.Secret = old.Secret
+			n.Secret, n.PrivateKey = old.Secret, old.PrivateKey
 		}
 		l.Nodes[i] = n
 		return a.commit(l)
@@ -127,6 +150,9 @@ func (a *App) SaveNode(n Node, edit bool) error {
 func (a *App) DeleteNode(name string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.lib.node(name).Source != "" {
+		return errors.New("订阅节点由订阅统一管理")
+	}
 	for _, r := range a.lib.Routes {
 		if r.Entry == name || r.Exit == name {
 			return errors.New("节点仍被端口引用，请先修改端口")
@@ -214,7 +240,7 @@ func (a *App) Stop(p int) error {
 		a.mu.Unlock()
 		return nil
 	}
-	if job := a.checks[p]; job != nil && job.result.Busy {
+	if job := a.checks[p]; job != nil && (job.result.Busy || identity(l.entry) != identity(a.lib.node(job.route.Entry))) {
 		a.cancelCheck(p)
 	}
 	delete(a.running, p)
@@ -230,6 +256,9 @@ func (a *App) Stop(p int) error {
 func (a *App) shutdown() {
 	a.mu.Lock()
 	a.closed = true
+	if a.subCancel != nil {
+		a.subCancel()
+	}
 	for p := range a.checks {
 		a.cancelCheck(p)
 	}

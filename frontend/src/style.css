@@ -667,6 +667,26 @@ code {
 .batch-alert button {
   float: right;
 }
+.tag + small,
+td .name + small {
+  display: block;
+  margin-top: 5px;
+}
+.feedtable small {
+  display: block;
+  overflow-wrap: anywhere;
+  max-width: 225px;
+  margin-top: 4px;
+}
+.feedtable td:last-child {
+  width: 128px;
+}
+.feedtable td:first-child .name {
+  max-width: 155px;
+}
+.dialog input[hidden] {
+  display: none;
+}
 .linkdialog {
   width: 560px;
 }

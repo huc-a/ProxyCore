@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"net"
 	"strings"
@@ -11,7 +12,36 @@ import (
 )
 
 var errSSHIdentity = errors.New("SSH 主机指纹已变化，已阻止登录，请从可信渠道核实")
-var errSSHAuth = errors.New("SSH 认证失败，请检查用户名和密码")
+var errSSHAuth = errors.New("SSH 认证失败，请检查用户名和登录凭据")
+
+// Normalize once on import. Only the DPAPI-protected snapshot contains the key.
+func (n *Node) prepareKey() error {
+	pass := n.Passphrase
+	n.Passphrase = ""
+	if !n.KeyAuth {
+		return nil
+	}
+	if n.Kind != "ssh" || len(n.Secret) > 65536 {
+		return errors.New("请选择 64 KB 以内的 SSH 私钥")
+	}
+	var raw any
+	var err error
+	if pass != "" {
+		raw, err = ssh.ParseRawPrivateKeyWithPassphrase([]byte(n.Secret), []byte(pass))
+	} else {
+		raw, err = ssh.ParseRawPrivateKey([]byte(n.Secret))
+	}
+	if err != nil {
+		return errors.New("无法读取 SSH 私钥，请检查格式及解锁口令")
+	}
+	block, err := ssh.MarshalPrivateKey(raw, "")
+	if err != nil {
+		return errors.New("不支持此私钥类型")
+	}
+	n.PrivateKey = string(pem.EncodeToMemory(block))
+	n.Secret = ""
+	return nil
+}
 
 func sshConnect(ctx context.Context, n Node, probe bool) (*ssh.Client, string, error) {
 	var fp string
@@ -23,7 +53,15 @@ func sshConnect(ctx context.Context, n Node, probe bool) (*ssh.Client, string, e
 		return nil
 	}}
 	if !probe {
-		cfg.Auth = []ssh.AuthMethod{ssh.Password(n.Secret)}
+		if n.KeyAuth {
+			signer, e := ssh.ParsePrivateKey([]byte(n.PrivateKey))
+			if e != nil {
+				return nil, "", errSSHAuth
+			}
+			cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+		} else {
+			cfg.Auth = []ssh.AuthMethod{ssh.Password(n.Secret)}
+		}
 	}
 	raw, err := (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", n.addr())
 	if err != nil {

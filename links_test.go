@@ -71,7 +71,7 @@ func TestLinkPlanAndStore(t *testing.T) {
 	}
 }
 func TestRejectInvalidLinks(t *testing.T) {
-	for _, s := range []string{"vless://bad@host:443", "trojan://demo@host?security=reality", "trojan://demo@host?type=grpc", "trojan://demo@host?allowInsecure=1", "trojan://demo@host?type=ws&path=%0A", "socks5://u:fakepw@host:0", "http://host:99999", "u:fakepw@host:", "https://host/file", "socks5://u:fakepw@host:invalid", "ss://unsupported", "socks5://u:fakepw@h?query=test"} {
+	for _, s := range []string{"vless://bad@host:443", "trojan://demo@host?security=reality", "trojan://demo@host?type=grpc&mode=bogus", "trojan://demo@host?allowInsecure=1", "trojan://demo@host?type=ws&path=%0A", "socks5://u:fakepw@host:0", "http://host:99999", "u:fakepw@host:", "https://host/file", "socks5://u:fakepw@host:invalid", "ss://unsupported", "socks5://u:fakepw@h?query=test"} {
 		if _, err := parseLink(s, "socks5"); err == nil || strings.Contains(err.Error(), "fakepw") {
 			t.Error("accepted invalid link or leaked credentials")
 		}

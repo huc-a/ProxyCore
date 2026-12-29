@@ -12,10 +12,23 @@ export type NodeInfo = {
   WSHost: string
   SNI: string
   ClientFP: string
+  Passphrase?: string
+  KeyAuth: boolean
+  PublicKey: string
+  ShortID: string
+  SpiderX: string
+  Flow: string
+  Cipher: string
+  ALPN: string
+  ServiceName: string
+  Authority: string
+  MultiMode: boolean
+  Source: string
 }
 export type Route = { Port: number; Entry: string; Exit: string; NoReconnect: boolean }
 export type LiveRoute = Route & {
   Running: boolean
+  RestartNeeded: boolean
   Starting: boolean
   Active: number
   Failures: number
@@ -31,7 +44,16 @@ export type LiveRoute = Route & {
     Millis: number
   }
 }
-export type Snapshot = { Nodes: NodeInfo[]; Routes: LiveRoute[] }
+export type Sub = {
+  Name: string
+  Domain: string
+  Hours: number
+  Count: number
+  Last: string
+  Status: string
+  Updating: boolean
+}
+export type Snapshot = { Subscriptions: Sub[]; Nodes: NodeInfo[]; Routes: LiveRoute[] }
 export type Preview = { Nodes: number; Routes: number; Strict: number; Ports: number[] | null }
 export type LinkReport = {
   Rows: {
@@ -50,6 +72,9 @@ export type LinkReport = {
   Duplicates: number
 }
 interface Backend {
+  SaveSubscription(name: string, url: string, hours: number, edit: boolean): Promise<void>
+  RefreshSubscription(name: string): Promise<void>
+  RemoveSubscription(name: string, keep: boolean): Promise<void>
   PreviewLinks(text: string, fallback: string): Promise<LinkReport>
   ImportLinks(text: string, fallback: string): Promise<LinkReport>
   ReadSSHLink(text: string): Promise<NodeInfo>
@@ -87,5 +112,17 @@ export const blank = (): NodeInfo => ({
   WSHost: '',
   SNI: '',
   ClientFP: '',
+  KeyAuth: false,
+  Passphrase: '',
+  Cipher: '',
+  Flow: '',
+  PublicKey: '',
+  ShortID: '',
+  SpiderX: '',
+  ALPN: '',
+  ServiceName: '',
+  Authority: '',
+  MultiMode: false,
+  Source: '',
 })
 export const residential = (n: NodeInfo) => ['http', 'https', 'socks5'].includes(n.Kind)

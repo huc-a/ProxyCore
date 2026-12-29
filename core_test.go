@@ -23,7 +23,7 @@ import (
 	"golang.org/x/net/proxy"
 )
 
-func mockSSH(t *testing.T) (Node, *atomic.Int32) {
+func mockSSH(t *testing.T, keys ...ssh.PublicKey) (Node, *atomic.Int32) {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(key)
 	calls := new(atomic.Int32)
@@ -34,6 +34,16 @@ func mockSSH(t *testing.T) (Node, *atomic.Int32) {
 		}
 		return nil, errors.New("bad credentials")
 	}}
+	if len(keys) > 0 {
+		cfg.PasswordCallback = nil
+		cfg.PublicKeyCallback = func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+			if m.User() == "tester" && bytes.Equal(keys[0].Marshal(), k.Marshal()) {
+				calls.Add(1)
+				return nil, nil
+			}
+			return nil, errSSHAuth
+		}
+	}
 	cfg.AddHostKey(signer)
 	ln, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
