@@ -16,7 +16,6 @@ type App struct {
 	running           map[int]*listener
 	starting          map[int]bool
 	initError, closed bool
-	pending           *Library
 	checks            map[int]*checkJob
 	checkSlots        chan struct{}
 	workers           sync.WaitGroup
@@ -94,7 +93,6 @@ func (a *App) commit(l Library) error {
 		}
 	}
 	a.lib = l
-	a.pending = nil
 	return nil
 }
 

@@ -19,7 +19,6 @@ import {
   Layers3,
   Waypoints,
   Plus,
-  Upload,
   KeyRound,
   Copy,
   Pencil,
@@ -52,7 +51,6 @@ import {
   type NodeInfo,
   type LiveRoute,
   type Route,
-  type Preview,
   type LinkReport,
   type Snapshot,
   type Sub,
@@ -175,8 +173,6 @@ const n = ref<NodeInfo>(blank()),
   accepted = ref(false)
 const r = ref<Route>({ Alias: '', Entry: '', Exit: '', Port: 12801, NoReconnect: false }),
   old = ref(0)
-const preview = ref<Preview | null>(null),
-  base = ref(12801)
 const isSSH = computed(() => n.value.Kind === 'ssh')
 const sub = ref({ name: '', url: '', hours: 24, edit: false, keep: true })
 const feeds = computed(() => state.value.Subscriptions.filter((s) => match(s.Name, s.Domain)))
@@ -317,10 +313,8 @@ function open(which: string) {
 function close() {
   if (busy.value) return
   resetLinks()
-  if (modal.value === 'import' && preview.value) api.ConfirmImport(false).catch(() => {})
   modal.value = ''
   n.value = blank()
-  preview.value = null
 }
 function addNode(kind: string, item?: NodeInfo, manual = false) {
   resetLinks()
@@ -374,7 +368,6 @@ async function run(job: () => Promise<unknown>, msg = '', dismiss = false) {
       resetLinks()
       modal.value = ''
       n.value = blank()
-      preview.value = null
     }
     if (msg) notify(msg)
     await refresh()
@@ -429,11 +422,6 @@ function region(code: string) {
 }
 function probe(port: number) {
   run(() => api.Probe(port))
-}
-function startImport() {
-  base.value = 12801
-  preview.value = null
-  open('import')
 }
 const names = ref({ port: 0, alias: '', nodes: [] as { key: string; label: string; alias: string }[] })
 function nameField(key: string) {
@@ -524,7 +512,9 @@ async function setListeners(start: boolean) {
     work.value = ''
   }
 }
+const listBody = ref<HTMLDivElement>()
 watch([search, page], () => {
+  listBody.value?.scrollTo(0, 0)
   checked.value = []
 })
 watch(ports, (list) => {
@@ -551,13 +541,7 @@ watch(page, () => (search.value = ''))
         <button v-for="(tab, i) in tabs" :key="i" :class="{ selected: page === i }" @click="page = i">
           <component :is="tab.icon" />{{ tab.name }}<b>{{ count[i] }}</b>
         </button>
-        <div class="sep"></div>
-        <button @click="startImport"><Upload />导入旧版配置</button>
-        <div class="bottom">
-          <div class="safe"><ShieldCheck />仅本机访问</div>
-          <code>127.0.0.1</code>
-          <div class="version">ProxyCore · v0.4.1</div>
-        </div>
+        <div class="version">ProxyCore · v0.4.2</div>
       </aside>
       <main>
         <header>
@@ -671,281 +655,285 @@ watch(page, () => (search.value = ''))
             <button title="关闭" @click="batchError = []"><X /></button>
             <div v-for="msg in batchError" :key="msg">{{ msg }}</div>
           </div>
-          <div v-if="loading" class="empty">正在读取本地数据…</div>
-          <div
-            v-else-if="page === 3 ? !feeds.length : page === 0 ? !ports.length : !nodes.length"
-            class="empty"
-          >
-            <template v-if="search"
-              ><Search />
-              <h3>没有匹配项</h3>
-              <n-button @click="search = ''">清空搜索</n-button></template
+          <div class="list-scroll" ref="listBody">
+            <div v-if="loading" class="empty">正在读取本地数据…</div>
+            <div
+              v-else-if="page === 3 ? !feeds.length : page === 0 ? !ports.length : !nodes.length"
+              class="empty"
             >
-            <template v-else-if="page === 3"
-              ><i><Rss /></i>
-              <h3>还没有订阅</h3>
-              <p>粘贴 HTTPS 订阅链接，批量导入并定期更新入口节点。</p>
-              <n-button type="primary" @click="openSub()"><Plus />添加订阅</n-button></template
-            >
-            <template v-else-if="!page && !state.Nodes.length">
-              <div class="diagram">
-                <i><Terminal /></i><span></span><i class="center"><Waypoints /></i><span></span
-                ><i><PlugZap /></i>
-              </div>
-              <h3>建立第一条代理连接</h3>
-              <p>添加 SSH 服务器或导入旧版配置，再为应用分配本地端口。</p>
-              <div class="actions">
-                <n-button type="primary" @click="addNode('ssh', undefined, true)"
-                  ><KeyRound />添加 SSH 节点</n-button
-                ><n-button @click="startImport"><Upload />导入旧版配置</n-button>
-              </div>
-            </template>
-            <template v-else
-              ><i><Cable /></i>
-              <h3>{{ ['还没有本地端口', '还没有入口节点', '还没有住宅代理'][page] }}</h3>
-              <n-button type="primary" @click="page ? addNode(page === 1 ? 'ssh' : 'socks5') : addRoute()"
-                ><Plus />{{ ['新建端口', '添加节点', '添加代理'][page] }}</n-button
-              ></template
-            >
-          </div>
-          <table v-else-if="page === 0" class="routes">
-            <thead>
-              <tr>
-                <th>
-                  <div class="port-head">
-                    <input
-                      type="checkbox"
-                      aria-label="全选当前端口"
+              <template v-if="search"
+                ><Search />
+                <h3>没有匹配项</h3>
+                <n-button @click="search = ''">清空搜索</n-button></template
+              >
+              <template v-else-if="page === 3"
+                ><i><Rss /></i>
+                <h3>还没有订阅</h3>
+                <p>粘贴 HTTPS 订阅链接，批量导入并定期更新入口节点。</p>
+                <n-button type="primary" @click="openSub()"><Plus />添加订阅</n-button></template
+              >
+              <template v-else-if="!page && !state.Nodes.length">
+                <div class="diagram">
+                  <i><Terminal /></i><span></span><i class="center"><Waypoints /></i><span></span
+                  ><i><PlugZap /></i>
+                </div>
+                <h3>建立第一条代理连接</h3>
+                <p>粘贴节点链接或添加 SSH 服务器，再为应用分配本地端口。</p>
+                <div class="actions">
+                  <n-button type="primary" @click="addNode('ssh', undefined, true)"
+                    ><KeyRound />添加 SSH 节点</n-button
+                  ><n-button @click="addNode('ssh')"><Link2 />粘贴链接</n-button>
+                </div>
+              </template>
+              <template v-else
+                ><i><Cable /></i>
+                <h3>{{ ['还没有本地端口', '还没有入口节点', '还没有住宅代理'][page] }}</h3>
+                <n-button type="primary" @click="page ? addNode(page === 1 ? 'ssh' : 'socks5') : addRoute()"
+                  ><Plus />{{ ['新建端口', '添加节点', '添加代理'][page] }}</n-button
+                ></template
+              >
+            </div>
+            <table v-else-if="page === 0" class="routes">
+              <thead>
+                <tr>
+                  <th>
+                    <div class="port-head">
+                      <input
+                        type="checkbox"
+                        aria-label="全选当前端口"
+                        :disabled="busy"
+                        :checked="allChecked"
+                        :indeterminate="selected.length > 0 && !allChecked"
+                        @change="selectAll"
+                      />本地端口
+                    </div>
+                  </th>
+                  <th>线路名称 / 转发路径</th>
+                  <th>出口 IP / 地区</th>
+                  <th title="代理连接、TLS 握手及检测请求总耗时">HTTPS 延迟</th>
+                  <th>监听</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in ports" :key="row.Port" :class="{ picked: checked.includes(row.Port) }">
+                  <td>
+                    <div class="inline">
+                      <input
+                        type="checkbox"
+                        :aria-label="'选择端口 ' + row.Port"
+                        :disabled="busy"
+                        v-model="checked"
+                        :value="row.Port"
+                      />
+                      <span class="dot" :class="{ on: row.Running, offline: !!row.SSHStatus }"></span
+                      ><code>{{ row.Port }}</code
+                      ><button title="复制地址" @click="copy(row.Port)"><Copy /></button>
+                    </div>
+                    <small v-if="row.Running" class="stats" :title="'当前连接数 / 累计失败数'"
+                      >{{ row.Active }} 连接 · {{ row.Failures }} 失败</small
+                    >
+                  </td>
+                  <td>
+                    <button
+                      class="route-label"
                       :disabled="busy"
-                      :checked="allChecked"
-                      :indeterminate="selected.length > 0 && !allChecked"
-                      @change="selectAll"
-                    />本地端口
-                  </div>
-                </th>
-                <th>线路名称 / 转发路径</th>
-                <th>出口 IP / 地区</th>
-                <th title="代理连接、TLS 握手及检测请求总耗时">HTTPS 延迟</th>
-                <th>监听</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in ports" :key="row.Port" :class="{ picked: checked.includes(row.Port) }">
-                <td>
-                  <div class="inline">
-                    <input
-                      type="checkbox"
-                      :aria-label="'选择端口 ' + row.Port"
+                      :aria-label="'自定义名称 ' + row.Port"
+                      :title="
+                        '自定义名称 · ' +
+                        (row.Alias ? row.Alias + ' / ' : '') +
+                        row.Entry +
+                        (row.Exit ? ' → ' + row.Exit : '')
+                      "
+                      @click="editNames(row)"
+                    >
+                      <span v-if="row.Alias" class="route-alias">{{ row.Alias }}</span>
+                      <span v-else class="chain"
+                        ><span>{{ displayName(row.Entry) }}</span
+                        ><template v-if="row.Exit"
+                          ><ArrowRight /><span>{{ displayName(row.Exit) }}</span></template
+                        ></span
+                      >
+                      <Tag />
+                    </button>
+                    <small class="path-detail" :title="row.Entry + (row.Exit ? ' → ' + row.Exit : '')">
+                      <span v-if="row.Alias"
+                        >{{ displayName(row.Entry) }}{{ row.Exit ? ' → ' + displayName(row.Exit) : '' }} ·
+                      </span>
+                      {{ node(row.Entry)?.Kind.toUpperCase()
+                      }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}
+                    </small>
+                    <small v-if="row.RestartNeeded" class="check-error">订阅已更新，重启端口后生效</small>
+                    <small v-if="row.SSHStatus" class="check-error" :title="row.SSHStatus">{{
+                      row.SSHStatus
+                    }}</small>
+                    <small v-else-if="row.Reconnects" class="recovered">已重连 {{ row.Reconnects }} 次</small>
+                    <small v-else-if="row.NoReconnect"> · 重连关</small>
+                  </td>
+                  <td class="exit-cell">
+                    <template v-if="row.Check.IP">
+                      <code :title="row.Check.IP">{{ row.Check.IP }}</code>
+                      <small :title="row.Check.Source"
+                        >{{ region(row.Check.Country) || row.Check.Source }} · {{ row.Check.At }}</small
+                      >
+                    </template>
+                    <div v-else-if="row.Check.Busy" class="testing">
+                      <LoaderCircle class="spin" />{{ row.Check.Message }}
+                    </div>
+                    <template v-else-if="row.Check.Message"
+                      ><div class="check-error" :title="row.Check.Message">{{ row.Check.Message }}</div>
+                      <small>{{ row.Check.At }}</small></template
+                    >
+                    <small v-else>尚未检测</small>
+                  </td>
+                  <td>
+                    <span
+                      v-if="row.Check.IP"
+                      class="delay"
+                      :class="{ slow: row.Check.Millis >= 3000 }"
+                      :title="'通过 ' + row.Check.Source + ' 的 HTTPS 请求总耗时'"
+                      >{{ row.Check.Millis }} ms</span
+                    >
+                    <em v-else>—</em>
+                  </td>
+                  <td :title="row.NoReconnect ? '自动重连关闭' : '自动重连开启'">
+                    <n-switch
+                      :aria-label="`监听端口 ${row.Port}`"
+                      :value="row.Running"
+                      :loading="row.Starting"
                       :disabled="busy"
-                      v-model="checked"
-                      :value="row.Port"
+                      @update:value="toggle(row)"
                     />
-                    <span class="dot" :class="{ on: row.Running, offline: !!row.SSHStatus }"></span
-                    ><code>{{ row.Port }}</code
-                    ><button title="复制地址" @click="copy(row.Port)"><Copy /></button>
-                  </div>
-                  <small v-if="row.Running" class="stats" :title="'当前连接数 / 累计失败数'"
-                    >{{ row.Active }} 连接 · {{ row.Failures }} 失败</small
-                  >
-                </td>
-                <td>
-                  <button
-                    class="route-label"
-                    :disabled="busy"
-                    :aria-label="'自定义名称 ' + row.Port"
-                    :title="
-                      '自定义名称 · ' +
-                      (row.Alias ? row.Alias + ' / ' : '') +
-                      row.Entry +
-                      (row.Exit ? ' → ' + row.Exit : '')
-                    "
-                    @click="editNames(row)"
-                  >
-                    <span v-if="row.Alias" class="route-alias">{{ row.Alias }}</span>
-                    <span v-else class="chain"
-                      ><span>{{ displayName(row.Entry) }}</span
-                      ><template v-if="row.Exit"
-                        ><ArrowRight /><span>{{ displayName(row.Exit) }}</span></template
-                      ></span
-                    >
-                    <Tag />
-                  </button>
-                  <small class="path-detail" :title="row.Entry + (row.Exit ? ' → ' + row.Exit : '')">
-                    <span v-if="row.Alias"
-                      >{{ displayName(row.Entry) }}{{ row.Exit ? ' → ' + displayName(row.Exit) : '' }} ·
-                    </span>
-                    {{ node(row.Entry)?.Kind.toUpperCase()
-                    }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}
-                  </small>
-                  <small v-if="row.RestartNeeded" class="check-error">订阅已更新，重启端口后生效</small>
-                  <small v-if="row.SSHStatus" class="check-error" :title="row.SSHStatus">{{
-                    row.SSHStatus
-                  }}</small>
-                  <small v-else-if="row.Reconnects" class="recovered">已重连 {{ row.Reconnects }} 次</small>
-                  <small v-else-if="row.NoReconnect"> · 重连关</small>
-                </td>
-                <td class="exit-cell">
-                  <template v-if="row.Check.IP">
-                    <code :title="row.Check.IP">{{ row.Check.IP }}</code>
-                    <small :title="row.Check.Source"
-                      >{{ region(row.Check.Country) || row.Check.Source }} · {{ row.Check.At }}</small
-                    >
-                  </template>
-                  <div v-else-if="row.Check.Busy" class="testing">
-                    <LoaderCircle class="spin" />{{ row.Check.Message }}
-                  </div>
-                  <template v-else-if="row.Check.Message"
-                    ><div class="check-error" :title="row.Check.Message">{{ row.Check.Message }}</div>
-                    <small>{{ row.Check.At }}</small></template
-                  >
-                  <small v-else>尚未检测</small>
-                </td>
-                <td>
-                  <span
-                    v-if="row.Check.IP"
-                    class="delay"
-                    :class="{ slow: row.Check.Millis >= 3000 }"
-                    :title="'通过 ' + row.Check.Source + ' 的 HTTPS 请求总耗时'"
-                    >{{ row.Check.Millis }} ms</span
-                  >
-                  <em v-else>—</em>
-                </td>
-                <td :title="row.NoReconnect ? '自动重连关闭' : '自动重连开启'">
-                  <n-switch
-                    :aria-label="`监听端口 ${row.Port}`"
-                    :value="row.Running"
-                    :loading="row.Starting"
-                    :disabled="busy"
-                    @update:value="toggle(row)"
-                  />
-                </td>
-                <td>
-                  <div class="inline">
-                    <button
-                      class="check-btn"
-                      :aria-label="'检测端口 ' + row.Port"
-                      title="检测出口 IP 和延迟"
-                      :disabled="busy || row.Starting || row.Check.Busy"
-                      @click="probe(row.Port)"
-                    >
-                      <ScanLine />
-                    </button>
-                    <button title="编辑端口" :disabled="row.Running || busy" @click="addRoute(row)">
-                      <Pencil /></button
-                    ><n-popconfirm @positive-click="run(() => api.DeleteRoute(row.Port), '已删除端口')"
-                      ><template #trigger
-                        ><button title="删除" :disabled="row.Running || busy"><Trash2 /></button></template
-                      >删除端口 {{ row.Port }}？</n-popconfirm
-                    >
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <table v-else-if="page === 3" class="feedtable">
-            <thead>
-              <tr>
-                <th>订阅名称</th>
-                <th>节点</th>
-                <th>自动更新</th>
-                <th>上次成功 / 状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="s in feeds" :key="s.Name">
-                <td>
-                  <div class="name">{{ s.Name }}</div>
-                  <small>{{ s.Domain }}</small>
-                </td>
-                <td>
-                  <n-button text type="primary" @click="viewSource(s.Name)">{{ s.Count }} 个</n-button>
-                </td>
-                <td>{{ s.Hours ? '每 ' + s.Hours + ' 小时' : '手动' }}</td>
-                <td>
-                  {{ s.Last || '尚未更新'
-                  }}<small :class="{ 'check-error': s.Status.startsWith('更新失败') }">{{
-                    s.Updating ? '同步中…' : s.Status
-                  }}</small>
-                </td>
-                <td>
-                  <div class="inline">
-                    <button
-                      title="立即更新"
-                      :disabled="s.Updating || busy"
-                      @click="run(() => api.RefreshSubscription(s.Name), '订阅已更新')"
-                    >
-                      <RotateCw :class="{ spin: s.Updating }" />
-                    </button>
-                    <button title="编辑订阅" :disabled="s.Updating || busy" @click="openSub(s)">
-                      <Pencil />
-                    </button>
-                    <button title="移除订阅" :disabled="s.Updating || busy" @click="openSub(s, '', true)">
-                      <Trash2 />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <table v-else>
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>协议</th>
-                <th>服务器</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in nodes" :key="item.Name">
-                <td>
-                  <div class="name">{{ item.Alias || item.Name }}</div>
-                  <small v-if="item.Alias" class="name">{{ item.Name }}</small>
-                  <small v-if="item.Source" class="name">订阅 · {{ item.Source }}</small>
-                </td>
-                <td>
-                  <span class="tag">{{ item.Kind === 'shadowsocks' ? 'SS' : item.Kind.toUpperCase() }}</span>
-                  <small v-if="!residential(item)">{{
-                    item.Kind === 'ssh'
-                      ? item.KeyAuth
-                        ? '私钥'
-                        : '密码'
-                      : (item.Network === 'grpc' ? 'gRPC' : item.Network.toUpperCase()) +
-                        (item.PublicKey ? ' · REALITY' : item.TLS ? ' · TLS' : '') +
-                        (item.Flow ? ' · Vision' : '')
-                  }}</small>
-                </td>
-                <td>
-                  <div class="name">
-                    <code>{{ item.Host }}:{{ item.Port }}</code>
-                  </div>
-                </td>
-                <td>
-                  <div class="inline">
-                    <n-button text type="primary" @click="addRoute(undefined, item.Name)">建端口</n-button
-                    ><button
-                      title="自定义节点别名"
-                      :aria-label="'自定义别名 ' + item.Name"
-                      :disabled="busy"
-                      @click="editNodeAlias(item.Name)"
-                    >
-                      <Tag /></button
-                    ><button v-if="!item.Source" title="编辑" @click="addNode(item.Kind, item)">
-                      <Pencil /></button
-                    ><n-popconfirm
-                      v-if="!item.Source"
-                      @positive-click="run(() => api.DeleteNode(item.Name), '已删除节点')"
-                      ><template #trigger
-                        ><button title="删除"><Trash2 /></button></template
-                      >确认删除此节点？</n-popconfirm
-                    >
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                  </td>
+                  <td>
+                    <div class="inline">
+                      <button
+                        class="check-btn"
+                        :aria-label="'检测端口 ' + row.Port"
+                        title="检测出口 IP 和延迟"
+                        :disabled="busy || row.Starting || row.Check.Busy"
+                        @click="probe(row.Port)"
+                      >
+                        <ScanLine />
+                      </button>
+                      <button title="编辑端口" :disabled="row.Running || busy" @click="addRoute(row)">
+                        <Pencil /></button
+                      ><n-popconfirm @positive-click="run(() => api.DeleteRoute(row.Port), '已删除端口')"
+                        ><template #trigger
+                          ><button title="删除" :disabled="row.Running || busy"><Trash2 /></button></template
+                        >删除端口 {{ row.Port }}？</n-popconfirm
+                      >
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <table v-else-if="page === 3" class="feedtable">
+              <thead>
+                <tr>
+                  <th>订阅名称</th>
+                  <th>节点</th>
+                  <th>自动更新</th>
+                  <th>上次成功 / 状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in feeds" :key="s.Name">
+                  <td>
+                    <div class="name">{{ s.Name }}</div>
+                    <small>{{ s.Domain }}</small>
+                  </td>
+                  <td>
+                    <n-button text type="primary" @click="viewSource(s.Name)">{{ s.Count }} 个</n-button>
+                  </td>
+                  <td>{{ s.Hours ? '每 ' + s.Hours + ' 小时' : '手动' }}</td>
+                  <td>
+                    {{ s.Last || '尚未更新'
+                    }}<small :class="{ 'check-error': s.Status.startsWith('更新失败') }">{{
+                      s.Updating ? '同步中…' : s.Status
+                    }}</small>
+                  </td>
+                  <td>
+                    <div class="inline">
+                      <button
+                        title="立即更新"
+                        :disabled="s.Updating || busy"
+                        @click="run(() => api.RefreshSubscription(s.Name), '订阅已更新')"
+                      >
+                        <RotateCw :class="{ spin: s.Updating }" />
+                      </button>
+                      <button title="编辑订阅" :disabled="s.Updating || busy" @click="openSub(s)">
+                        <Pencil />
+                      </button>
+                      <button title="移除订阅" :disabled="s.Updating || busy" @click="openSub(s, '', true)">
+                        <Trash2 />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <table v-else>
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>协议</th>
+                  <th>服务器</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in nodes" :key="item.Name">
+                  <td>
+                    <div class="name">{{ item.Alias || item.Name }}</div>
+                    <small v-if="item.Alias" class="name">{{ item.Name }}</small>
+                    <small v-if="item.Source" class="name">订阅 · {{ item.Source }}</small>
+                  </td>
+                  <td>
+                    <span class="tag">{{
+                      item.Kind === 'shadowsocks' ? 'SS' : item.Kind.toUpperCase()
+                    }}</span>
+                    <small v-if="!residential(item)">{{
+                      item.Kind === 'ssh'
+                        ? item.KeyAuth
+                          ? '私钥'
+                          : '密码'
+                        : (item.Network === 'grpc' ? 'gRPC' : item.Network.toUpperCase()) +
+                          (item.PublicKey ? ' · REALITY' : item.TLS ? ' · TLS' : '') +
+                          (item.Flow ? ' · Vision' : '')
+                    }}</small>
+                  </td>
+                  <td>
+                    <div class="name">
+                      <code>{{ item.Host }}:{{ item.Port }}</code>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="inline">
+                      <n-button text type="primary" @click="addRoute(undefined, item.Name)">建端口</n-button
+                      ><button
+                        title="自定义节点别名"
+                        :aria-label="'自定义别名 ' + item.Name"
+                        :disabled="busy"
+                        @click="editNodeAlias(item.Name)"
+                      >
+                        <Tag /></button
+                      ><button v-if="!item.Source" title="编辑" @click="addNode(item.Kind, item)">
+                        <Pencil /></button
+                      ><n-popconfirm
+                        v-if="!item.Source"
+                        @positive-click="run(() => api.DeleteNode(item.Name), '已删除节点')"
+                        ><template #trigger
+                          ><button title="删除"><Trash2 /></button></template
+                        >确认删除此节点？</n-popconfirm
+                      >
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </article>
         <footer><LockKeyhole />配置由当前 Windows 帐户加密保存<span>TCP · 关闭窗口后停止转发</span></footer>
       </main>
@@ -962,19 +950,17 @@ watch(page, () => (search.value = ''))
                   ? sub.edit
                     ? '编辑订阅'
                     : '添加订阅'
-                  : modal === 'import'
-                    ? '导入旧版配置'
-                    : modal === 'route'
-                      ? old
-                        ? '编辑端口'
-                        : '新建端口'
-                      : edit
-                        ? residential(n)
-                          ? '编辑住宅代理'
-                          : '编辑节点'
-                        : residential(n)
-                          ? '添加住宅代理'
-                          : '添加节点'
+                  : modal === 'route'
+                    ? old
+                      ? '编辑端口'
+                      : '新建端口'
+                    : edit
+                      ? residential(n)
+                        ? '编辑住宅代理'
+                        : '编辑节点'
+                      : residential(n)
+                        ? '添加住宅代理'
+                        : '添加节点'
             }}
           </h2>
           <button @click="close"><X /></button>
@@ -1326,22 +1312,6 @@ watch(page, () => (search.value = ''))
             </p>
           </div>
         </template>
-        <template v-if="modal === 'import'">
-          <p>
-            选择原工具目录下的 tool-data.json。只读原文件，按旧列表顺序连续分配本地端口，导入后保持停止状态。
-          </p>
-          <label
-            >起始端口<n-input-number v-model:value="base" :disabled="!!preview" :min="1024" :max="65535"
-          /></label>
-          <div v-if="preview" class="pin">
-            将添加 {{ preview.Nodes }} 个节点及代理、{{ preview.Routes }} 个端口
-            <p>{{ preview.Ports?.join('  ·  ') }}</p>
-            <p v-if="preview.Strict" class="warning">
-              {{ preview.Strict }} 个节点原先跳过证书检查。新版将校验证书，部分节点可能连接失败。
-            </p>
-          </div>
-          <p>仅导入常用 TCP / WS 连接参数及组合关系。不会迁移 UDP、TFO、分流规则和自定义 DNS。</p>
-        </template>
         <div v-if="error" class="alert">{{ error }}</div>
         <div class="actions end">
           <n-button :disabled="busy" @click="close">取消</n-button>
@@ -1368,19 +1338,6 @@ watch(page, () => (search.value = ''))
             type="primary"
             @click="openSub(undefined, links.trim())"
             >添加订阅</n-button
-          >
-          <n-button
-            v-else-if="modal === 'import'"
-            type="primary"
-            :loading="busy"
-            @click="
-              preview
-                ? run(() => api.ConfirmImport(true), '已导入配置', true)
-                : run(async () => {
-                    preview = await api.PreviewImport(base)
-                  })
-            "
-            >{{ preview ? '确认导入' : '选择文件' }}</n-button
           >
           <n-button
             v-else-if="modal === 'node' && linkMode"

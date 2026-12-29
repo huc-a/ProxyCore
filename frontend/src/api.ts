@@ -55,7 +55,6 @@ export type Sub = {
   Updating: boolean
 }
 export type Snapshot = { Subscriptions: Sub[]; Nodes: NodeInfo[]; Routes: LiveRoute[] }
-export type Preview = { Nodes: number; Routes: number; Strict: number; Ports: number[] | null }
 export type LinkReport = {
   Rows: {
     Line: number
@@ -90,8 +89,6 @@ interface Backend {
   Start(port: number): Promise<void>
   Stop(port: number): Promise<void>
   SSHFingerprint(h: string, p: number, u: string): Promise<string>
-  PreviewImport(base: number): Promise<Preview | null>
-  ConfirmImport(ok: boolean): Promise<void>
 }
 declare global {
   interface Window {

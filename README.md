@@ -1,4 +1,4 @@
-# ProxyCore 0.4.1
+# ProxyCore 0.4.2
 
 Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScript、Naive UI。Go 程序负责本机监听、端口与节点管理、代理组合和连接转发。SSH 使用 golang.org/x/crypto/ssh，VLESS、Trojan、VMess 和 Shadowsocks 使用嵌入的 Xray-core。程序不调用 mihomo.exe、xray.exe 或系统 ssh 命令。
 
@@ -32,6 +32,10 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 
 改名无需停止监听，不会清除检测结果。搜索支持线路名称、别名和原节点名。订阅按原名更新已有节点时保留本地别名。
 
+### 列表浏览
+
+端口、入口节点、住宅代理和订阅列表采用连续滚动。向下滚动时，搜索框、表头和端口检测按钮保持可见。切换列表或修改搜索词会回到顶部。
+
 ### 批量启动和停止
 
 端口管理页右上角可以全部启动或停止。勾选行首复选框后按钮只操作所选端口，表头复选框选择当前列表。使用搜索且未勾选时，批量操作只影响搜索结果。切换页面或修改搜索词会清空选择。最多同时操作三个端口，跳过已处于目标状态的端口，失败项按端口号显示，不影响其他线路。
@@ -60,18 +64,11 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 - HTTP、SOCKS5、VLESS、Trojan、VMess 和 Shadowsocks 按请求建立新连接。拨号阶段返回非超时的网络拨号错误时，等待 350 毫秒后再拨一次。已转发的请求不会重放，断开的原连接需要应用自行发起新请求。不会自动改换入口或住宅出口。
 - 手动检测已开启的端口失败后，分别等待 5、15、30 秒再通过原线路复测，成功后立即结束。关闭重连可取消后续自动复测。手动停止端口或退出程序时中止该端口的重连。
 
-### 从旧工具导入
-
-点击「导入旧版配置」，选择起始端口和原工具的 `tool-data.json`。预览节点和端口数量、端口分配及证书检查提示，确认后再保存。不会读取旧进程记录或改写原文件。
-
-- 按旧组合的列表顺序从 12801 连续分配新端口，可修改起始值。重名、重复端口和不支持的节点类型会阻止整批导入。
-- 支持 VLESS 和 Trojan 的 TCP、WebSocket 常用参数，支持住宅代理单用及组合。不会继承跳过证书检查的设置。证书无效的服务器可能无法连接。
-- 旧版 JSON 迁移不处理 REALITY、Vision 和新传输方式，请通过节点分享链接或订阅添加这些节点。
-- 「监听中」表示本地端口已开。SSH 节点会预先登录，其余类型按请求建立上游连接。连接失败计数用于辅助排查，不能代替出口可用性检查。关闭窗口会停止全部端口，下次启动需手动开启。
+「监听中」表示本地端口已开。SSH 节点会预先登录，其余类型按请求建立上游连接。连接失败计数用于辅助排查，不能代替出口可用性检查。关闭窗口会停止全部端口，下次启动需手动开启。
 
 ## 数据
 
-SQLite 文件位于 `%LOCALAPPDATA%\ProxyCore\library.db`。节点、订阅和端口作为一个快照，由当前用户的 Windows DPAPI 加密后保存。读取界面状态时不返回节点密码或 UUID。数据库不能作为跨 Windows 帐户的通用备份。原工具的 JSON 仍可能包含明文，请妥善保管。
+SQLite 文件位于 `%LOCALAPPDATA%\ProxyCore\library.db`。节点、订阅和端口作为一个快照，由当前用户的 Windows DPAPI 加密后保存。读取界面状态时不返回节点密码或 UUID。数据库不能作为跨 Windows 帐户的通用备份。
 
 所有代理仅绑定 IPv4 回环地址，未设置本机客户端鉴权。本机其他程序也能访问已开启的端口。只有手动触发的检测及其后续复测会请求外部 IP 检测服务。
 
@@ -89,8 +86,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 - `listener.go` 处理本地 HTTP 和 SOCKS5 入站。`check.go` 管理检测队列和结果，`reconnect.go` 维护 SSH 会话和拨号重试。
 - `frontend/public/proxycore.svg` 是图标源文件。构建脚本将其渲染为 `assets/ProxyCore.png` 和十个尺寸的 `assets/ProxyCore.ico`，再由 `cmd/icon` 生成 Windows 图标和版本资源。
 - `outbound.go` 定义可组合的拨号函数，`ssh.go` 和 `xray.go` 分别实现入口。
-- `import.go` 只读转换旧版 JSON 中的 YAML 片段。
 - `links.go` 和 `protocols.go` 解析分享链接，`feed.go` 和 `subscription.go` 负责订阅解析、同步与调度。
-- `core_test.go`、`features_test.go` 和 `xray_test.go` 使用本机临时服务检查 SSH 认证、主机指纹、订阅更新、链式转发、多协议数据往返及加密存储。可选环境变量 `PROXYCORE_TEST_IMPORT` 指向旧工具数据文件，用于只读验证转换和实例初始化，不发起真实出口请求。
+- `core_test.go`、`features_test.go` 和 `xray_test.go` 使用本机临时服务检查 SSH 认证、主机指纹、订阅更新、链式转发、多协议数据往返及加密存储。
 
 本项目使用的第三方依赖版本见 `go.mod`、`go.sum` 和 `frontend/package-lock.json`。内嵌的 [Xray-core](https://github.com/XTLS/Xray-core) 使用 MPL-2.0。此版本用于本地试用，尚未制作安装包、数字签名或分发用的第三方许可清单。

@@ -13,7 +13,15 @@ type nodeFeed struct {
 	skipped int
 }
 type feedNode struct {
-	legacyNode           `yaml:",inline"`
+	Type, Server, Password, UUID, Servername, SNI, Network, Flow string
+	Port                                                         int
+	TLS                                                          bool
+	Skip                                                         bool   `yaml:"skip-cert-verify"`
+	Client                                                       string `yaml:"client-fingerprint"`
+	WS                                                           struct {
+		Path    string
+		Headers map[string]string
+	} `yaml:"ws-opts"`
 	Name, Cipher, Plugin string
 	AlterID              int `yaml:"alterId"`
 	ALPN                 []string

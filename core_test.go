@@ -221,29 +221,3 @@ func TestXray(t *testing.T) {
 		u.close()
 	}
 }
-
-func TestLocalImport(t *testing.T) {
-	path := os.Getenv("PROXYCORE_TEST_IMPORT")
-	if path == "" {
-		t.Skip("no local import fixture")
-	}
-	b, e := os.ReadFile(path)
-	if e != nil {
-		t.Fatal(e)
-	}
-	l, v, e := migrate(b, 12801)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Log(v.Nodes, v.Routes, v.Strict)
-	for i, r := range l.Routes {
-		if r.Port != 12801+i {
-			t.Fatal("port mapping")
-		}
-		u, e := openUpstream(t.Context(), l.node(r.Entry), l.node(r.Exit))
-		if e != nil {
-			t.Fatal(i, e)
-		}
-		u.close()
-	}
-}
