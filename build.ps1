@@ -20,4 +20,20 @@ try {
     if($LASTEXITCODE){throw 'Go tests failed'}
     go build -trimpath -tags production -ldflags '-H windowsgui -s -w' -o $OutputPath .
     if($LASTEXITCODE){throw 'Build failed'}
+    $launcher = Join-Path $PSScriptRoot 'bin\ProxyCore.exe'
+    $artifact = Get-Item -LiteralPath $OutputPath
+    if ($artifact.FullName -ne $launcher) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $launcher) | Out-Null
+        $staged = Join-Path (Split-Path -Parent $launcher) ([IO.Path]::GetRandomFileName())
+        try {
+            Copy-Item -LiteralPath $artifact.FullName -Destination $staged
+            if ([IO.File]::Exists($launcher)) {
+                [IO.File]::Replace($staged, $launcher, [NullString]::Value)
+            } else {
+                [IO.File]::Move($staged, $launcher)
+            }
+        } finally {
+            if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
+        }
+    }
 }finally{Pop-Location}
