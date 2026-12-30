@@ -29,11 +29,12 @@ type Node struct {
 	Source, SourceName                              string
 }
 type Route struct {
-	Alias       string
-	Port        int
-	Entry, Exit string
-	NoReconnect bool
-	Resume      bool
+	Peers, Backups string
+	Alias          string
+	Port           int
+	Entry, Exit    string
+	NoReconnect    bool
+	Resume         bool
 }
 type Library struct {
 	Nodes         []Node
@@ -147,6 +148,13 @@ func (l Library) validate() error {
 		used[r.Port] = true
 		if !names[r.Entry] {
 			return errors.New("请选择有效的入口节点")
+		}
+		seen := map[string]bool{r.Entry: true}
+		for _, name := range append(members(r.Peers), members(r.Backups)...) {
+			if !names[name] || seen[name] || (r.Exit != "" && l.node(name).residential()) {
+				return errors.New("候选节点不存在、重复或不能串联住宅出口")
+			}
+			seen[name] = true
 		}
 		if r.Exit != "" && (!l.node(r.Exit).residential() || l.node(r.Entry).residential()) {
 			return errors.New("组合模式需要一个高速节点或 SSH 入口和一个住宅代理")

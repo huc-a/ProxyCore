@@ -436,12 +436,16 @@ function resetPin() {
   n.value.Fingerprint = ''
   accepted.value = false
 }
+const poolFields = [
+ {key:'Peers',other:'Backups',label:'其他主用节点（按延迟择优）'},
+ {key:'Backups',other:'Peers',label:'备用节点（主用不可用时使用）'},
+] as const
 function addRoute(row?: LiveRoute, entry = '') {
   old.value = row?.Port || 0
   let p = 12801
   while (state.value.Routes.some((v) => v.Port === p)) p++
   r.value = row
-    ? { Alias: row.Alias, Port: row.Port, Entry: row.Entry, Exit: row.Exit, NoReconnect: row.NoReconnect }
+    ? { Peers:row.Peers,Backups:row.Backups,Alias: row.Alias, Port: row.Port, Entry: row.Entry, Exit: row.Exit, NoReconnect: row.NoReconnect }
     : { Alias: '', Port: p, Entry: entry || state.value.Nodes[0]?.Name || '', Exit: '', NoReconnect: false }
   open('route')
 }
@@ -638,7 +642,7 @@ watch(page, () => (search.value = ''))
           <button :disabled="busy" title="重启程序，恢复已开启的端口" @click="run(() => api.Restart(), '')">
             <RotateCw :size="15" />重启程序
           </button>
-          ProxyCore · v0.4.9
+          ProxyCore · v0.5.1
         </div>
       </aside>
       <main>
@@ -835,9 +839,6 @@ watch(page, () => (search.value = ''))
                       ><code>{{ row.Port }}</code
                       ><button title="复制地址" @click="copy(row.Port)"><Copy /></button>
                     </div>
-                    <small v-if="row.Running" class="stats" :title="'当前连接数 / 累计失败数'"
-                      >{{ row.Active }} 连接 · {{ row.Failures }} 失败</small
-                    >
                   </td>
                   <td>
                     <button
@@ -869,6 +870,7 @@ watch(page, () => (search.value = ''))
                       }}{{ row.Exit ? ' → ' + node(row.Exit)?.Kind.toUpperCase() : '' }}
                     </small>
                     <small v-if="row.RestoreError" class="check-error">恢复失败：{{ row.RestoreError }}</small>
+                    <small v-if="row.Peers || row.Backups">自动择优 · {{ row.SelectedNode ? displayName(row.SelectedNode) : '等待连接' }}</small>
                     <small v-if="row.RestartNeeded" class="check-error">订阅已更新，重启端口后生效</small>
                     <small v-if="row.SSHStatus" class="check-error" :title="row.SSHStatus">{{
                       row.SSHStatus
@@ -1431,8 +1433,13 @@ watch(page, () => (search.value = ''))
               filterable
               v-model:value="r.Entry"
               :options="entries"
-              @update:value="r.Exit = ''"
+              @update:value="r.Exit = ''; r.Peers = (r.Peers || '').split('\n').filter(n => n !== $event).join('\n'); r.Backups = (r.Backups || '').split('\n').filter(n => n !== $event).join('\n')"
           /></label>
+          <label v-for="field in poolFields" :key="field.key">{{field.label}}
+            <n-select multiple filterable clearable :value="r[field.key]?.split('\n').filter(Boolean) || []"
+              :options="state.Nodes.filter(n => n.Name !== r.Entry && !(r[field.other] || '').split('\n').includes(n.Name) && (!r.Exit || !residential(n))).map(asOption)"
+              @update:value="(names: string[]) => r[field.key] = names.join('\n')" />
+          </label>
           <label v-if="node(r.Entry) && !residential(node(r.Entry)!)"
             >住宅出口<n-select
               filterable

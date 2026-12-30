@@ -26,6 +26,7 @@ type App struct {
 	updating                      map[string]bool
 }
 type RouteView struct {
+	SelectedNode string
 	Route
 	Running, Starting, RestartNeeded bool
 	Active, Failures                 int64
@@ -77,6 +78,16 @@ func (a *App) State() (View, error) {
 			if l.entry.Source != "" {
 				x.RestartNeeded = identity(l.entry) != identity(a.lib.node(r.Entry))
 			}
+			if l.pool != nil {
+				name, nodes := l.pool.status()
+				x.SelectedNode = name
+				for _, n := range nodes {
+					if identity(n) != identity(a.lib.node(n.Name)) {
+						x.RestartNeeded = true
+						break
+					}
+				}
+			}
 			x.Active = l.active.Load()
 			x.Failures = l.failures.Load()
 		}
@@ -117,7 +128,7 @@ func (l Library) sameCheckTarget(previous Library, target Route) bool {
 	if !slices.ContainsFunc(l.Routes, func(r Route) bool { r.Resume = false; r.Alias = ""; return r == target }) {
 		return false
 	}
-	for _, name := range []string{target.Entry, target.Exit} {
+	for _, name := range append(append([]string{target.Entry, target.Exit}, members(target.Peers)...), members(target.Backups)...) {
 		old, current := previous.node(name), l.node(name)
 		old.Alias, current.Alias = "", ""
 		if old != current {
@@ -189,7 +200,7 @@ func (a *App) SaveNode(n Node, edit bool) error {
 			return errors.New("不能更改节点类型")
 		}
 		for _, r := range l.Routes {
-			if (r.Entry == n.Name || r.Exit == n.Name) && a.busy(r.Port) {
+			if r.uses(n.Name) && a.busy(r.Port) {
 				return errors.New("请先停止使用此节点的端口")
 			}
 		}
@@ -215,7 +226,7 @@ func (a *App) DeleteNode(name string) error {
 		return errors.New("订阅节点由订阅统一管理")
 	}
 	for _, r := range a.lib.Routes {
-		if r.Entry == name || r.Exit == name {
+		if r.uses(name) {
 			return errors.New("节点仍被端口引用，请先修改端口")
 		}
 	}
@@ -307,13 +318,14 @@ func (a *App) start(p int, restoring bool) error {
 		return nil
 	}
 	delete(a.restoreErrors, p)
+	items := a.lib.candidates(r)
 	entry, exit := a.lib.node(r.Entry), a.lib.node(r.Exit)
 	if job := a.checks[p]; job != nil && job.result.Busy {
 		a.cancelCheck(p)
 	}
 	a.starting[p] = true
 	a.mu.Unlock()
-	l, e := listenRoute(a.ctx, p, entry, exit, !r.NoReconnect)
+	l, e := listenRoute(a.ctx, p, entry, exit, !r.NoReconnect, items...)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.starting, p)

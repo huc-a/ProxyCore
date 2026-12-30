@@ -16,6 +16,7 @@ import (
 )
 
 type listener struct {
+	pool  *routePool
 	entry Node
 	net.Listener
 	upstream
@@ -28,19 +29,25 @@ type listener struct {
 func listen(ctx context.Context, port int, entry, exit Node) (*listener, error) {
 	return listenRoute(ctx, port, entry, exit, true)
 }
-func listenRoute(ctx context.Context, port int, entry, exit Node, auto bool) (*listener, error) {
+func listenRoute(ctx context.Context, port int, entry, exit Node, auto bool, items ...candidate) (*listener, error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
 		return nil, errors.New("本地端口被占用或不可用，请更换端口")
 	}
 	child, cancel := context.WithCancel(ctx)
-	u, err := buildUpstream(child, entry, exit, auto)
+	var u upstream
+	var pool *routePool
+	if len(items) > 0 {
+		u, pool = poolUpstream(child, items, exit, auto)
+	} else {
+		u, err = buildUpstream(child, entry, exit, auto)
+	}
 	if err != nil {
 		cancel()
 		ln.Close()
 		return nil, err
 	}
-	l := &listener{entry: entry, Listener: ln, upstream: u, ctx: child, cancel: cancel}
+	l := &listener{pool: pool, entry: entry, Listener: ln, upstream: u, ctx: child, cancel: cancel}
 	l.wg.Add(1)
 	go l.accept()
 	return l, nil

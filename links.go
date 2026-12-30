@@ -351,7 +351,7 @@ func planLinks(l Library, text, fallback string) (Library, LinkReport, error) {
 				item.Duplicate = true
 				result.Duplicates++
 				for _, r := range l.Routes {
-					if r.Entry == existing || r.Exit == existing {
+					if r.uses(existing) {
 						item.Ports = append(item.Ports, r.Port)
 					}
 				}

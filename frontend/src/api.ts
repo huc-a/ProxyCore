@@ -26,8 +26,9 @@ export type NodeInfo = {
   MultiMode: boolean
   Source: string
 }
-export type Route = { Alias: string; Port: number; Entry: string; Exit: string; NoReconnect: boolean }
+export type Route = { Peers?: string; Backups?: string; Alias: string; Port: number; Entry: string; Exit: string; NoReconnect: boolean }
 export type LiveRoute = Route & {
+  SelectedNode?: string
   Running: boolean
   RestartNeeded: boolean
   Starting: boolean

@@ -21,10 +21,11 @@ type CheckResult struct {
 	Millis                           int64
 }
 type checkJob struct {
-	nodeName string
-	route    Route
-	cancel   context.CancelFunc
-	result   CheckResult
+	candidates []candidate
+	nodeName   string
+	route      Route
+	cancel     context.CancelFunc
+	result     CheckResult
 }
 
 func (a *App) cancelCheck(p int) {
@@ -117,7 +118,7 @@ func (a *App) probe(port int, runningOnly bool) (int, error) {
 			continue
 		}
 		ctx, cancel := context.WithCancel(a.ctx)
-		j := &checkJob{route: r, cancel: cancel, result: CheckResult{Busy: true, Message: "排队中"}}
+		j := &checkJob{candidates: a.lib.candidates(r), route: r, cancel: cancel, result: CheckResult{Busy: true, Message: "排队中"}}
 		a.checks[r.Port] = j
 		a.workers.Add(1)
 		go a.runCheck(ctx, j, a.running[r.Port], a.lib.node(r.Entry), a.lib.node(r.Exit))
@@ -162,7 +163,7 @@ func (a *App) runCheck(ctx context.Context, j *checkJob, l *listener, entry, exi
 			<-a.checkSlots
 			return
 		}
-		result := probeRoute(ctx, l, entry, exit)
+		result := probeRoute(ctx, l, entry, exit, j.candidates...)
 		<-a.checkSlots
 		if ctx.Err() != nil {
 			return
@@ -193,9 +194,9 @@ func (a *App) runCheck(ctx context.Context, j *checkJob, l *listener, entry, exi
 	}
 }
 
-func probeRoute(ctx context.Context, l *listener, entry, exit Node) CheckResult {
+func probeRoute(ctx context.Context, l *listener, entry, exit Node, items ...candidate) CheckResult {
 	if l == nil {
-		tmp, err := listenRoute(ctx, 0, entry, exit, false)
+		tmp, err := listenRoute(ctx, 0, entry, exit, false, items...)
 		if err != nil {
 			return CheckResult{Message: err.Error()}
 		}

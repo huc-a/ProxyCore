@@ -120,7 +120,7 @@ func (a *App) RemoveSubscription(name string, keep bool) error {
 	return a.commit(l)
 }
 func (l Library) referenced(name string) bool {
-	return slices.ContainsFunc(l.Routes, func(r Route) bool { return r.Entry == name || r.Exit == name })
+	return slices.ContainsFunc(l.Routes, func(r Route) bool { return r.uses(name) })
 }
 
 func validSubURL(link string) bool {
@@ -244,7 +244,7 @@ func fetchFeed(ctx context.Context, link string) (nodeFeed, error) {
 	if e != nil {
 		return nodeFeed{}, errors.New("订阅链接格式错误")
 	}
-	req.Header.Set("User-Agent", "ProxyCore/0.4.9")
+	req.Header.Set("User-Agent", "ProxyCore/0.5.1")
 	resp, e := client.Do(req)
 	if e != nil {
 		return nodeFeed{}, errors.New("订阅请求失败，请检查网络、证书或链接")
