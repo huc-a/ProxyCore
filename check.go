@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -44,7 +43,7 @@ func (a *App) CancelChecks() {
 	}
 }
 
-// ProbeNode opens a temporary loopback listener for the node alone.
+// ProbeNode probes the node alone through its own upstream dialer.
 func (a *App) ProbeNode(name string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -76,8 +75,8 @@ func (a *App) initCheckSlots() {
 	}
 }
 
-// A zero port means all routes. A stopped route gets its own ephemeral
-// loopback listener, never a connection to another process on the saved port.
+// A zero port means all routes. A stopped route is probed through its own
+// upstream, never a connection to another process on the saved port.
 func (a *App) Probe(port int) (int, error) {
 	return a.probe(port, false)
 }
@@ -194,27 +193,41 @@ func (a *App) runCheck(ctx context.Context, j *checkJob, l *listener, entry, exi
 	}
 }
 
+// A stopped route is probed through a bare upstream dialer, never through a
+// temporary listener: an ephemeral loopback port would still be an
+// unauthenticated proxy other local programs could use while it exists.
 func probeRoute(ctx context.Context, l *listener, entry, exit Node, items ...candidate) CheckResult {
-	if l == nil {
-		tmp, err := listenRoute(ctx, 0, entry, exit, false, items...)
+	if l != nil {
+		return probeDial(ctx, l.dial)
+	}
+	var u upstream
+	var err error
+	if len(items) > 0 {
+		u, _ = poolUpstream(ctx, items, exit, false)
+	} else {
+		u, err = buildUpstream(ctx, entry, exit, false)
 		if err != nil {
 			return CheckResult{Message: err.Error()}
 		}
-		defer tmp.stop()
-		l = tmp
 	}
-	return probeHTTP(ctx, l.Addr().String(), []string{"https://ipinfo.io/json", "https://api.ipify.org?format=json"})
+	defer u.close()
+	return probeDial(ctx, u.dial)
 }
 
-func probeHTTP(ctx context.Context, addr string, targets []string) CheckResult {
-	// Explicit SOCKS5h, no environment proxy or direct fallback. A new
+func probeDial(ctx context.Context, dial dialFunc) CheckResult {
+	return probeTargets(ctx, dial, []string{"https://ipinfo.io/json", "https://api.ipify.org?format=json"})
+}
+
+func probeTargets(ctx context.Context, dial dialFunc, targets []string) CheckResult {
+	// Dial only through the route upstream, passing the hostname along for
+	// remote resolution. No environment proxy and no direct fallback. A new
 	// connection per attempt includes TCP, proxy and target TLS handshakes.
 	var result CheckResult
 	for _, target := range targets {
 		if ctx.Err() != nil {
 			break
 		}
-		tr := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "socks5h", Host: addr}), DisableKeepAlives: true, MaxResponseHeaderBytes: 32768}
+		tr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) { return dial(ctx, addr) }, DisableKeepAlives: true, MaxResponseHeaderBytes: 32768}
 		client := http.Client{Transport: tr, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
 		if err != nil {

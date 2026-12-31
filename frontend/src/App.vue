@@ -642,7 +642,7 @@ watch(page, () => (search.value = ''))
           <button :disabled="busy" title="重启程序，恢复已开启的端口" @click="run(() => api.Restart(), '')">
             <RotateCw :size="15" />重启程序
           </button>
-          ProxyCore · v0.5.1
+          ProxyCore · v0.5.2
         </div>
       </aside>
       <main>

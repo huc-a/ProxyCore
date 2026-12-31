@@ -1,4 +1,4 @@
-# ProxyCore 0.5.1
+# ProxyCore 0.5.2
 
 Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScript、Naive UI。Go 程序负责本机监听、端口与节点管理、代理组合和连接转发。SSH 使用 golang.org/x/crypto/ssh，VLESS、Trojan、VMess 和 Shadowsocks 使用嵌入的 Xray-core。程序不调用 mihomo.exe、xray.exe 或系统 ssh 命令。
 
@@ -10,8 +10,8 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 
 在「入口节点 → 添加节点」或「住宅代理 → 添加代理」中粘贴地址，每行一条。程序在本机识别格式，预览名称、协议、地址和重复项。核对后点击「确认添加」。已保存的相同连接会跳过并列出关联端口，名称相同但连接不同的条目会自动编号。有错误时按行号修正，再整批保存。新条目可在列表右侧点击「建端口」。
 
-- `vless://`、`trojan://` 和 `vmess://` 支持 TCP、WebSocket、gRPC 和 HTTPUpgrade。gRPC 可设置服务名、Authority 和 Multi 模式。VMess 支持常见的 Base64 JSON 分享格式，仅接受 AEAD（alterId 为 0）。
-- VLESS 和 Trojan 可选 REALITY（TCP 或 gRPC）。请提供 SNI、指纹、公钥和服务端要求的短 ID。VLESS 的 XTLS Vision 仅用于 TCP 加 TLS 或 REALITY。暂不支持 XHTTP、VLESS Encryption 和跳过证书校验。
+- `vless://`、`trojan://` 和 `vmess://` 支持 TCP、WebSocket、gRPC、HTTPUpgrade 和 XHTTP（auto、stream-up、stream-one、packet-up 模式）。gRPC 可设置服务名、Authority 和 Multi 模式。VMess 支持常见的 Base64 JSON 分享格式，仅接受 AEAD（alterId 为 0）。
+- VLESS 和 Trojan 可选 REALITY（TCP 或 gRPC）。请提供 SNI、指纹、公钥和服务端要求的短 ID。VLESS 的 XTLS Vision 仅用于 TCP 加 TLS 或 REALITY。暂不支持 VLESS Encryption 和跳过证书校验。TLS 节点可带 ECH 配置；订阅编辑里可填 ECH 查询用的 HTTPS DNS 地址，留空使用节点自带配置。
 - `ss://` 支持 SIP002、旧版 Base64、原生 TCP 上的 AES-GCM、ChaCha20-Poly1305 和 Shadowsocks 2022。暂不支持插件或 UDP。
 - `ssh://用户名:密码@服务器:22` 请单独粘贴并确认指纹，也可以切换「手动填写」。
 - 住宅代理支持 `socks5://`、`socks5h://`、`socks://`、`http://`、`https://`。标准写法为 `协议://用户名:密码@地址:端口#名称`。账号密码中的特殊字符应按 URL 规则编码，例如 `#` 写成 `%23`。
@@ -72,13 +72,13 @@ Windows x64 本地多端口 TCP 代理。桌面端使用 Wails、Vue 3、TypeScr
 - HTTP、SOCKS5、VLESS、Trojan、VMess 和 Shadowsocks 按请求建立新连接。拨号阶段返回非超时的网络拨号错误时，等待 350 毫秒后再拨一次。已转发的请求不会重放，断开的原连接需要应用自行发起新请求。不会自动改换入口或住宅出口。
 - 手动检测已开启的端口失败后，分别等待 5、15、30 秒再通过原线路复测，成功后立即结束。关闭重连可取消后续自动复测。手动停止端口或退出程序时中止该端口的重连。
 
-「监听中」表示本地端口已开。SSH 节点会预先登录，其余类型按请求建立上游连接。连接失败计数用于辅助排查，不能代替出口可用性检查。关闭窗口会停止全部端口，下次启动需手动开启。
+「监听中」表示本地端口已开。SSH 节点会预先登录，其余类型按请求建立上游连接。连接失败计数用于辅助排查，不能代替出口可用性检查。关闭窗口会停止全部端口；下次启动时自动恢复上次成功启动且未手动停止的端口。
 
 ## 数据
 
 SQLite 文件位于 `%LOCALAPPDATA%\ProxyCore\library.db`。节点、订阅和端口作为一个快照，由当前用户的 Windows DPAPI 加密后保存。读取界面状态时不返回节点密码或 UUID。数据库不能作为跨 Windows 帐户的通用备份。
 
-所有代理仅绑定 IPv4 回环地址，未设置本机客户端鉴权。本机其他程序也能访问已开启的端口。只有手动触发的检测及其后续复测会请求外部 IP 检测服务。
+所有代理仅绑定 IPv4 回环地址，未设置本机客户端鉴权。本机其他程序也能访问已开启的端口。手动检测、每 5 分钟的定时检测、检测失败后的自动复测，以及择优候选每分钟的连通性探测，都会通过对应线路请求外部 IP 检测服务（ipinfo.io，失败时 api.ipify.org），服务会看到线路的出口 IP。
 
 ## 开发与验证
 

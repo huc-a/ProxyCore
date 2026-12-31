@@ -35,7 +35,7 @@ func TestProbeThroughSSH(t *testing.T) {
 	defer target.Close()
 	urls := []string{target.URL + "/invalid", target.URL + "/redirect", target.URL + "/ok"}
 	test := func() {
-		result := probeHTTP(t.Context(), l.Addr().String(), urls)
+		result := probeTargets(t.Context(), l.dial, urls)
 		if result.IP != "203.0.113.15" || result.Millis < 10 || result.Country != "US" {
 			t.Fatalf("invalid result %+v", result)
 		}
@@ -64,9 +64,9 @@ func TestProbeThroughSSH(t *testing.T) {
 	if auth.Load() != 2 {
 		t.Fatal("unexpected number of password submissions", auth.Load())
 	}
-	stopped := l.Addr().String()
-	l.Listener.Close()
-	if probeHTTP(t.Context(), stopped, urls).IP != "" || hits.Load() != 6 {
+	// A dead upstream must fail the probe, never fall back to a direct dial.
+	dead := func(context.Context, string) (net.Conn, error) { return nil, errors.New("upstream closed") }
+	if probeTargets(t.Context(), dead, urls).IP != "" || hits.Load() != 6 {
 		t.Fatal("used direct fallback")
 	}
 }

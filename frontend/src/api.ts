@@ -24,7 +24,10 @@ export type NodeInfo = {
   ServiceName: string
   Authority: string
   MultiMode: boolean
+  ECH: string
+  XHTTPMode: string
   Source: string
+  SourceName: string
 }
 export type Route = { Peers?: string; Backups?: string; Alias: string; Port: number; Entry: string; Exit: string; NoReconnect: boolean }
 export type LiveRoute = Route & {
@@ -129,6 +132,9 @@ export const blank = (): NodeInfo => ({
   ServiceName: '',
   Authority: '',
   MultiMode: false,
+  ECH: '',
+  XHTTPMode: '',
   Source: '',
+  SourceName: '',
 })
 export const residential = (n: NodeInfo) => ['http', 'https', 'socks5'].includes(n.Kind)

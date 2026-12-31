@@ -205,7 +205,7 @@ func (a *App) SaveNode(n Node, edit bool) error {
 			}
 		}
 		if n.Secret == "" && n.PrivateKey == "" {
-			if n.KeyAuth != old.KeyAuth || n.PublicKey != old.PublicKey || n.Host != old.Host || n.Port != old.Port || n.User != old.User || n.Fingerprint != old.Fingerprint || n.TLS != old.TLS || n.SNI != old.SNI || n.WSHost != old.WSHost {
+			if connectionChanged(n, old) {
 				if old.Secret != "" || old.PrivateKey != "" {
 					return errors.New("连接信息变更，请重新填写凭据")
 				}
@@ -217,6 +217,18 @@ func (a *App) SaveNode(n Node, edit bool) error {
 		return a.commit(l)
 	}
 	return errors.New("节点不存在")
+}
+
+// connectionChanged reports whether any field that affects how the node
+// connects differs, ignoring identity, labels and the credentials themselves.
+// Editing such a field without re-entering credentials is refused, so a
+// saved secret is never silently reused against a different endpoint setup.
+func connectionChanged(n, old Node) bool {
+	n.Name, n.Alias, n.Source, n.SourceName = "", "", "", ""
+	n.Secret, n.PrivateKey, n.Passphrase = "", "", ""
+	old.Name, old.Alias, old.Source, old.SourceName = "", "", "", ""
+	old.Secret, old.PrivateKey, old.Passphrase = "", "", ""
+	return n != old
 }
 
 func (a *App) DeleteNode(name string) error {

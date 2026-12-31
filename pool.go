@@ -26,7 +26,7 @@ func (r Route) uses(name string) bool {
 type candidate struct {
 	node     Node
 	backup   bool
-	listener *listener
+	upstream *upstream
 	delay    int64
 	checked  bool
 }
@@ -63,19 +63,23 @@ func (p *routePool) status() (string, []Node) {
 	}
 	return p.last, nodes
 }
+// Candidates keep only a dialer. Opening a listener per candidate would
+// expose extra unauthenticated loopback proxy ports to other local programs.
 func (p *routePool) monitor(ctx context.Context, i int, exit Node, auto bool) {
 	defer p.wg.Done()
-	var l *listener
+	var u *upstream
 	for ctx.Err() == nil {
-		if l == nil {
-			l, _ = listenRoute(ctx, 0, p.items[i].node, exit, auto)
+		if u == nil {
+			if built, err := buildUpstream(ctx, p.items[i].node, exit, auto); err == nil {
+				u = &built
+			}
 		}
 		var ms int64
-		if l != nil {
-			ms = probeRoute(ctx, l, Node{}, Node{}).Millis
+		if u != nil {
+			ms = probeDial(ctx, u.dial).Millis
 		}
 		p.mu.Lock()
-		p.items[i].listener = l
+		p.items[i].upstream = u
 		p.items[i].delay = ms
 		p.items[i].checked = true
 		p.notify()
@@ -130,7 +134,7 @@ func (p *routePool) dial(ctx context.Context, addr string) (net.Conn, error) {
 		for _, c := range ready {
 			attempt, cancel := context.WithCancel(ctx)
 			timer := time.AfterFunc(8*time.Second, cancel)
-			conn, err := c.listener.dial(attempt, addr)
+			conn, err := c.upstream.dial(attempt, addr)
 			timely := timer.Stop()
 			if !timely && err == nil {
 				conn.Close()
@@ -151,16 +155,18 @@ func (p *routePool) dial(ctx context.Context, addr string) (net.Conn, error) {
 	}
 }
 func poolUpstream(ctx context.Context, items []candidate, exit Node, auto bool) (upstream, *routePool) {
+	monitorCtx, cancel := context.WithCancel(ctx)
 	p := &routePool{items: items, changed: make(chan struct{})}
 	for i := range items {
 		p.wg.Add(1)
-		go p.monitor(ctx, i, exit, auto)
+		go p.monitor(monitorCtx, i, exit, auto)
 	}
 	return upstream{dial: p.dial, close: func() error {
+		cancel()
 		p.wg.Wait()
 		for _, c := range p.items {
-			if c.listener != nil {
-				c.listener.stop()
+			if c.upstream != nil {
+				c.upstream.close()
 			}
 		}
 		return nil
